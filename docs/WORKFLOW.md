@@ -84,8 +84,8 @@ Multiple testing:
 - The genome is fitted in separate units (chromosomes or blocks). After merging,
   Benjamini-Hochberg FDR is recomputed across all analysed sites for each test
   and stored in `fdr_global`. The per-unit values are kept in `fdrs_per_chr`.
-- Block and chromosome partitions fit different subsets of the data and can
-  give slightly different estimates. Smoothing always uses whole chromosomes.
+- Without smoothing, DSS fits each CpG separately, so block and chromosome
+  partitions give identical results. Smoothing always uses whole chromosomes.
 - The job summary lists any units that failed.
 
 Output folders:

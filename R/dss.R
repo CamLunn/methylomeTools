@@ -49,7 +49,8 @@
 #'   `"fork"` (Unix only).
 #' @param partition_mode `"block"` splits chromosomes into blocks of about
 #'   `target_block_size` loci; `"chromosome"` fits whole chromosomes.
-#'   Different partitions can give slightly different estimates.
+#'   Without smoothing, both give identical results, because DSS fits each
+#'   CpG separately.
 #' @param target_block_size Approximate loci per block in block mode.
 #' @param pin_blas_threads_n BLAS and OpenMP threads per worker.
 #' @param chr_subset Optional chromosomes to analyse.

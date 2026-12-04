@@ -116,3 +116,18 @@ test_that("SLURM array tasks test the same binary coefficient as a live run", {
   ref_tab <- ref_tab[order(ref_tab$pos), ]
   expect_equal(got$pvals, ref_tab$pvals, tolerance = 1e-8)
 })
+
+test_that("block and chromosome partitions give identical results without smoothing", {
+  skip_if_not_installed("DSS")
+  d <- dss_test_data(rep(c("case", "control"), each = 6))
+  fit <- function(mode, size = 150000L) {
+    out <- tempfile("dss_part_")
+    run_dss_parallel(d$bs, d$meta, ~ group, outcome_col = "group",
+      outcome_type = "binary", ref = "control", sample_id_col = "sample_id",
+      partition_mode = mode, target_block_size = size, n_workers = 1,
+      outdir = out, result_prefix = "p", save_compression = "none", verbose = FALSE)
+    r <- readRDS(file.path(out, "p_merged_results.rds"))$main
+    r[order(r$chr, r$pos), ]
+  }
+  expect_equal(fit("block", 20L)$pvals, fit("chromosome")$pvals, tolerance = 1e-10)
+})

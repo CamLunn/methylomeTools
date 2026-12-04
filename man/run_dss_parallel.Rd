@@ -95,7 +95,8 @@ SLURM array job instead.}
 
 \item{partition_mode}{\code{"block"} splits chromosomes into blocks of about
 \code{target_block_size} loci; \code{"chromosome"} fits whole chromosomes.
-Different partitions can give slightly different estimates.}
+Without smoothing, both give identical results, because DSS fits each
+CpG separately.}
 
 \item{target_block_size}{Approximate loci per block in block mode.}
 

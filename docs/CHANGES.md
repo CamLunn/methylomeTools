@@ -45,6 +45,8 @@
   of 10.
 - The two-worker DSS test is skipped under `devtools::load_all()`, because
   PSOCK workers need an installed copy of the package.
+- Block and chromosome partitions were checked to give identical results
+  without smoothing; the guides and help page no longer say otherwise.
 
 ## 0.1.0.9004
 
