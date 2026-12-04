@@ -1,5 +1,33 @@
 # Methylation feature preparation, SVA fitting and SLURM submission.
 
+#' Estimate surrogate variables from a methylation matrix
+#'
+#' Runs [prepare_methyl_matrix()] and then [run_sva_on_matrix()] in one call:
+#' selects features, converts beta values to M-values if needed, centers the
+#' features, estimates the number of surrogate variables and fits
+#' [sva::sva()].
+#'
+#' @inheritParams prepare_methyl_matrix
+#' @inheritParams run_sva_on_matrix
+#' @param cache_prep_rds Optional path. If given, the prepared matrix is saved
+#'   there so it can be reused with [run_sva_on_matrix()] for other models on
+#'   the same samples.
+#'
+#' @return The list returned by [run_sva_on_matrix()].
+#' @export
+#' @examples
+#' if (requireNamespace("sva", quietly = TRUE)) {
+#'   set.seed(1)
+#'   x <- matrix(rnorm(300 * 20), 300,
+#'               dimnames = list(paste0("cg", 1:300), paste0("s", 1:20)))
+#'   meta <- data.frame(group = rep(0:1, each = 10), row.names = colnames(x))
+#'   mod <- model.matrix(~ group, meta)
+#'   mod0 <- model.matrix(~ 1, meta)
+#'   sv <- build_methyl_svs(x, mod, mod0, value_type = "M",
+#'     feature_strategy = "hvf_only", n_hvf = 200, override_hvf = TRUE,
+#'     num_sv_method = "manual", num_sv_manual = 1, verbose = FALSE)
+#'   head(sv$sv)
+#' }
 build_methyl_svs <- function(
     meth_mat,
     mod,
@@ -11,16 +39,12 @@ build_methyl_svs <- function(
     override_hvf = FALSE,
     hvf_stat = c("mad", "var"),
     missingness_max = 0.05,
-    impute = FALSE,
-    impute_method = c("knn_chr"),
-    knn_k = 10,
     num_sv_method = c("be", "leek", "manual"),
     num_sv_manual = NULL,
-    sva_method = c("irw", "two_step"),
+    sva_method = "irw",
     center_features = TRUE,
     scale_features = FALSE,
     use_delayed = TRUE,
-    workers = NULL,
     blas_threads = NULL,
     seed = 1,
     log_file = NULL,
@@ -37,12 +61,8 @@ build_methyl_svs <- function(
   value_type       <- match.arg(value_type)
   feature_strategy <- match.arg(feature_strategy)
   hvf_stat         <- match.arg(hvf_stat)
-  impute_method    <- match.arg(impute_method)
   num_sv_method    <- match.arg(num_sv_method)
   sva_method       <- match.arg(sva_method)
-  if (sva_method == "two_step") {
-    stop("The legacy two_step option called svaseq. Use sva_method = 'irw' for methylation M values.")
-  }
   
   prep <- prepare_methyl_matrix(
     meth_mat = meth_mat,
@@ -53,20 +73,15 @@ build_methyl_svs <- function(
     override_hvf = override_hvf,
     hvf_stat = hvf_stat,
     missingness_max = missingness_max,
-    impute = impute,
-    impute_method = impute_method,
-    knn_k = knn_k,
     center_features = center_features,
     scale_features = scale_features,
     use_delayed = use_delayed,
-    workers = workers,
     blas_threads = blas_threads,
     seed = seed,
     log_file = log_file,
     verbose = verbose,
     write_rds = !is.null(cache_prep_rds),
-    rds_file = cache_prep_rds,
-    .keep_log_open = TRUE          # let run stage append to the same log
+    rds_file = cache_prep_rds
   )
   
   out <- run_sva_on_matrix(
@@ -86,7 +101,7 @@ build_methyl_svs <- function(
     write_rds = write_rds,
     rds_file = rds_file,
     verbose = verbose,
-    .reuse_log = TRUE
+    .reuse_log = TRUE   # continue the log started by preparation
   )
   
   out
@@ -95,6 +110,58 @@ build_methyl_svs <- function(
 
 #### STAGE 1: prepare_methyl_matrix()
 
+#' Prepare a methylation matrix for surrogate variable analysis
+#'
+#' Selects the features used to estimate surrogate variables, removes
+#' features with missing values, converts beta values to M-values when
+#' needed, and centers (optionally scales) each feature. The result can be
+#' cached and reused for several models on the same samples.
+#'
+#' @param meth_mat Numeric matrix or `DelayedMatrix` with unique feature IDs
+#'   as row names and unique sample IDs as column names. Feature IDs may be
+#'   any string; IDs of the form `chr.pos` or `chr.start.end` are also parsed
+#'   into coordinates.
+#' @param value_type `"M"` if `meth_mat` already holds M-values, or `"beta"`
+#'   to convert selected features with [beta_to_m()].
+#' @param user_cpg_set Optional character vector of feature IDs to include.
+#' @param feature_strategy `"user_set_plus_hvf"` uses `user_cpg_set` plus the
+#'   most variable other features; `"hvf_only"` uses only the most variable
+#'   features; `"user_set_only"` uses only `user_cpg_set`.
+#' @param n_hvf Number of highly variable features to select. `NULL` chooses
+#'   a size from the number of eligible features (at most 100,000).
+#' @param override_hvf If `FALSE`, `n_hvf` is capped at 150,000. If `TRUE`,
+#'   any `n_hvf` smaller than the number of eligible features is allowed.
+#' @param hvf_stat Variability statistic for ranking: `"mad"` or `"var"`.
+#'   Ranking uses the scale of `meth_mat` as supplied.
+#' @param missingness_max Largest allowed fraction of missing samples for a
+#'   feature to be eligible. Selected features that still contain any missing
+#'   value are then removed, because SVA needs complete data.
+#' @param center_features,scale_features Center and/or scale each feature
+#'   before fitting.
+#' @param use_delayed If `TRUE` and `meth_mat` is a `DelayedMatrix`, compute
+#'   row statistics without loading the full matrix.
+#' @param blas_threads Optional number of BLAS threads to request. Needs a
+#'   threaded BLAS library; see the package's BLAS guide.
+#' @param seed Random seed set before preparation.
+#' @param log_file Optional path for a text log.
+#' @param verbose If `TRUE`, print progress messages.
+#' @param write_rds If `TRUE`, save the result to `rds_file`.
+#' @param rds_file Path used when `write_rds = TRUE`.
+#'
+#' @return An object of class `methyl_prep`: a list holding the matrix used
+#'   for SVA (`x_sva`), the selected matrix before centering (`x_sel`), the
+#'   selected feature IDs, sample IDs, the feature-selection plan, missingness
+#'   statistics, settings, timings and log messages.
+#' @seealso [run_sva_on_matrix()], [build_methyl_svs()]
+#' @export
+#' @examples
+#' set.seed(1)
+#' x <- matrix(rnorm(300 * 20), 300,
+#'             dimnames = list(paste0("cg", 1:300), paste0("s", 1:20)))
+#' prep <- prepare_methyl_matrix(x, value_type = "M",
+#'   feature_strategy = "hvf_only", n_hvf = 200, override_hvf = TRUE,
+#'   verbose = FALSE)
+#' dim(prep$x_sva)
 prepare_methyl_matrix <- function(
     meth_mat,
     value_type = c("M", "beta"),
@@ -104,28 +171,21 @@ prepare_methyl_matrix <- function(
     override_hvf = FALSE,
     hvf_stat = c("mad", "var"),
     missingness_max = 0.05,
-    impute = FALSE,
-    impute_method = c("knn_chr"),
-    knn_k = 10,
     center_features = TRUE,
     scale_features = FALSE,
     use_delayed = TRUE,
-    workers = NULL,
     blas_threads = NULL,
     seed = 1,
     log_file = NULL,
     verbose = TRUE,
     write_rds = FALSE,
-    rds_file = NULL,
-    .keep_log_open = FALSE
+    rds_file = NULL
 ) {
   value_type       <- match.arg(value_type)
   feature_strategy <- match.arg(feature_strategy)
   hvf_stat         <- match.arg(hvf_stat)
-  impute_method    <- match.arg(impute_method)
   
   .svlog_init(log_file = log_file, verbose = verbose)
-  if (!isTRUE(.keep_log_open)) on.exit(.svlog_close(), add = TRUE)
   
   t0 <- Sys.time()
   set.seed(seed)
@@ -145,13 +205,9 @@ prepare_methyl_matrix <- function(
     override_hvf = override_hvf,
     hvf_stat = hvf_stat,
     missingness_max = missingness_max,
-    impute = impute,
-    impute_method = impute_method,
-    knn_k = knn_k,
     center_features = center_features,
     scale_features = scale_features,
     use_delayed = use_delayed,
-    workers = workers,
     blas_threads = blas_threads
   )
   
@@ -160,14 +216,6 @@ prepare_methyl_matrix <- function(
     user_cpg_set = user_cpg_set,
     cfg = cfg
   )
-  
-  cfg$workers <- .sv_choose_workers(
-    n_samples = ncol(meth_mat),
-    n_cpg = nrow(meth_mat),
-    workers = cfg$workers
-  )
-  cfg$requested_workers <- workers
-  .svlog("Preprocessing runs in one R process; workers does not create a pool.")
   
   .svlog("Parsing CpG rownames")
   cpg_info <- .sv_time_it(
@@ -194,8 +242,7 @@ prepare_methyl_matrix <- function(
     "Missingness computation",
     .sv_compute_missingness(
       meth_mat = meth_mat,
-      use_delayed = cfg$use_delayed,
-      workers = cfg$workers
+      use_delayed = cfg$use_delayed
     )
   )
   
@@ -212,8 +259,7 @@ prepare_methyl_matrix <- function(
       override_hvf = cfg$override_hvf,
       hvf_stat = cfg$hvf_stat,
       missingness_max = cfg$missingness_max,
-      use_delayed = cfg$use_delayed,
-      workers = cfg$workers
+      use_delayed = cfg$use_delayed
     )
   )
   
@@ -237,26 +283,12 @@ prepare_methyl_matrix <- function(
     )
   )
   
-  if (cfg$impute) {
-    .svlog("Imputation requested")
-    x_sel <- .sv_time_it(
-      "Imputation",
-      .sv_impute_selected_matrix(
-        x = x_sel,
-        cpg_info = cpg_info[match(rownames(x_sel), cpg_info$cpg_id), , drop = FALSE],
-        method = cfg$impute_method,
-        knn_k = cfg$knn_k,
-        workers = cfg$workers
-      )
-    )
-  } else {
-    .svlog("Imputation disabled; removing any rows with remaining missing values")
-    keep_complete <- rowSums(is.na(x_sel)) == 0
-    n_drop <- sum(!keep_complete)
-    if (n_drop > 0) {
-      .svlog(sprintf("Dropping %d selected CpGs with remaining NA values", n_drop))
-      x_sel <- x_sel[keep_complete, , drop = FALSE]
-    }
+  # SVA needs complete rows: drop selected features with any missing value.
+  keep_complete <- rowSums(is.na(x_sel)) == 0
+  n_drop <- sum(!keep_complete)
+  if (n_drop > 0) {
+    .svlog(sprintf("Dropping %d selected CpGs with missing values", n_drop))
+    x_sel <- x_sel[keep_complete, , drop = FALSE]
   }
   
   if (nrow(x_sel) < 2L) {
@@ -285,8 +317,7 @@ prepare_methyl_matrix <- function(
     elapsed_seconds = as.numeric(difftime(Sys.time(), t0, units = "secs")),
     input_dim = c(nrow(meth_mat), ncol(meth_mat)),
     selected_dim = c(nrow(x_sel), ncol(x_sel)),
-    sva_dim = c(nrow(x_sva), ncol(x_sva)),
-    workers = cfg$workers
+    sva_dim = c(nrow(x_sva), ncol(x_sva))
   )
   
   prep <- list(
@@ -318,13 +349,63 @@ prepare_methyl_matrix <- function(
 
 #### STAGE 2: run_sva_on_matrix()
 
+#' Fit surrogate variables on a prepared methylation matrix
+#'
+#' @param prep A `methyl_prep` object from [prepare_methyl_matrix()], or a
+#'   path to one saved as RDS.
+#' @param mod Full model matrix, including the variable of interest. Rows must
+#'   follow the sample order of the prepared matrix.
+#' @param mod0 Null model matrix, nested in `mod`.
+#' @param num_sv_method How to choose the number of surrogate variables:
+#'   `"be"` or `"leek"` (passed to [sva::num.sv()]), or `"manual"`.
+#' @param num_sv_manual Number of surrogate variables when
+#'   `num_sv_method = "manual"`.
+#' @param sva_method Estimator. Only `"irw"` (iteratively reweighted
+#'   [sva::sva()]) is supported.
+#' @param blas_threads Optional number of BLAS threads to request.
+#' @param seed Random seed set before fitting.
+#' @param diagnostics Optional character vector of diagnostics to produce:
+#'   any of `"feature_summary"`, `"missingness"`, `"sv_cor"`, `"scree"`,
+#'   `"sv_pairs"` and `"runtime"`.
+#' @param diagnostics_dir Folder for diagnostic files. Defaults to
+#'   `sva_diagnostics` in the working directory.
+#' @param return_selected_matrix If `TRUE`, include the matrix used for SVA.
+#' @param return_feature_table If `TRUE`, include the per-feature selection
+#'   table.
+#' @param return_logs If `TRUE`, include log messages.
+#' @param write_rds If `TRUE`, save the result to `rds_file`.
+#' @param rds_file Path used when `write_rds = TRUE`.
+#' @param log_file Optional path for a text log.
+#' @param verbose If `TRUE`, print progress messages.
+#' @param .reuse_log Internal; used by [build_methyl_svs()] to continue the
+#'   log started during preparation.
+#'
+#' @return A list with `sv` (a data frame with `sample_id` and columns `SV1`,
+#'   `SV2`, ...), `n_sv`, `selected_cpgs`, `feature_summary`, `settings`,
+#'   `runtime` and `diagnostics`, plus `feature_table`, `selected_matrix` and
+#'   `logs` when requested.
+#' @export
+#' @examples
+#' if (requireNamespace("sva", quietly = TRUE)) {
+#'   set.seed(1)
+#'   x <- matrix(rnorm(300 * 20), 300,
+#'               dimnames = list(paste0("cg", 1:300), paste0("s", 1:20)))
+#'   meta <- data.frame(group = rep(0:1, each = 10), row.names = colnames(x))
+#'   prep <- prepare_methyl_matrix(x, value_type = "M",
+#'     feature_strategy = "hvf_only", n_hvf = 200, override_hvf = TRUE,
+#'     verbose = FALSE)
+#'   fit <- run_sva_on_matrix(prep, model.matrix(~ group, meta),
+#'     model.matrix(~ 1, meta), num_sv_method = "manual", num_sv_manual = 1,
+#'     verbose = FALSE)
+#'   fit$n_sv
+#' }
 run_sva_on_matrix <- function(
     prep,
     mod,
     mod0,
     num_sv_method = c("be", "leek", "manual"),
     num_sv_manual = NULL,
-    sva_method = c("irw", "two_step"),
+    sva_method = "irw",
     blas_threads = NULL,
     seed = 1,
     diagnostics = NULL,
@@ -340,10 +421,6 @@ run_sva_on_matrix <- function(
 ) {
   num_sv_method <- match.arg(num_sv_method)
   sva_method    <- match.arg(sva_method)
-  if (sva_method == "two_step") {
-    stop("The legacy two_step option called svaseq, a sequencing-data estimator. ",
-         "Use sva_method = 'irw' for methylation M values.")
-  }
   
   if (is.character(prep) && length(prep) == 1L) {
     prep <- readRDS(prep)
@@ -354,11 +431,8 @@ run_sva_on_matrix <- function(
   
   if (!isTRUE(.reuse_log)) {
     .svlog_init(log_file = log_file, verbose = verbose)
-    on.exit(.svlog_close(), add = TRUE)
-    .svlog("Starting run_sva_on_matrix()")
-  } else {
-    on.exit(.svlog_close(), add = TRUE)
   }
+  .svlog("Starting run_sva_on_matrix()")
   
   t0 <- Sys.time()
   set.seed(seed)
@@ -373,10 +447,9 @@ run_sva_on_matrix <- function(
   cfg           <- prep$cfg
   if (identical(cfg$value_type, "beta") &&
       !identical(prep$preparation_version, 2L)) {
-    stop("Rebuild this cached beta preparation with prepare_methyl_matrix(); ",
-         "older versions did not convert beta values to M values.")
+    stop("This cached beta preparation predates M-value conversion ",
+         "(preparation_version < 2). Rebuild it with prepare_methyl_matrix().")
   }
-  cfg$workers <- 1L
   cfg$blas_threads <- blas_threads
   
   cfg$num_sv_method          <- num_sv_method
@@ -468,8 +541,7 @@ run_sva_on_matrix <- function(
     x_sel = x_sel,
     x_sva = x_sva,
     feature_plan = feature_plan,
-    n_sv = n_sv,
-    workers = cfg$workers
+    n_sv = n_sv
   )
   runtime$prep_elapsed_seconds <- prep$prep_runtime$elapsed_seconds
   
@@ -511,6 +583,55 @@ run_sva_on_matrix <- function(
 
 #### SLURM launcher
 
+#' Run surrogate variable estimation as a SLURM batch job
+#'
+#' Saves the inputs, writes an R driver script and an sbatch script that run
+#' [build_methyl_svs()] on a compute node, and optionally submits the job.
+#'
+#' @param meth_mat,mod,mod0 As in [build_methyl_svs()].
+#' @param outdir Output folder for results and job logs.
+#' @param ... Further arguments passed to [build_methyl_svs()]. By default the
+#'   result is saved to `outdir/build_methyl_svs_result.rds` and the prepared
+#'   matrix to `outdir/prep.rds`.
+#' @param sva_lib `NULL` to load the installed methylomeTools on the compute
+#'   node, or a path to an R file to `source()` instead.
+#' @param staging_dir Folder for the saved inputs and generated scripts.
+#' @param job_name SLURM job name.
+#' @param cpus_per_task CPUs requested for the job.
+#' @param mem_gb Memory in GB. `NULL` estimates it from the matrix size
+#'   (at least 64).
+#' @param time SLURM time limit, for example `"12:00:00"`.
+#' @param partition Optional SLURM partition; `NULL` uses the cluster default.
+#' @param r_module Optional environment module providing R, loaded after
+#'   `module purge`.
+#' @param extra_modules Further modules to load.
+#' @param openblas_so Optional path to a threaded BLAS library to preload with
+#'   `LD_PRELOAD`.
+#' @param blas_threads BLAS threads for the job; defaults to the allocated
+#'   CPUs and may not exceed `cpus_per_task`.
+#' @param account,email Optional SLURM account and notification address.
+#' @param sbatch_bin Optional path to `sbatch` if it is not on the `PATH`.
+#' @param submit If `TRUE`, submit the job with `sbatch`.
+#' @param dry_run If `TRUE`, write the files without submitting.
+#'
+#' @details Batch shells may not define the `module` command. The script
+#'   sources the first readable init script listed in
+#'   `getOption("methylomeTools.module_init")`, which defaults to common
+#'   Environment Modules locations; set the option for other cluster layouts.
+#'
+#' @return Invisibly, a list with the job ID (or `NA`), the paths of the
+#'   result and prepared-matrix files, the generated scripts and inputs, and
+#'   the requested memory and CPUs.
+#' @export
+#' @examples
+#' set.seed(1)
+#' x <- matrix(rnorm(100 * 12), 100,
+#'             dimnames = list(paste0("cg", 1:100), paste0("s", 1:12)))
+#' meta <- data.frame(group = rep(0:1, each = 6), row.names = colnames(x))
+#' job <- submit_methyl_svs_slurm(x, model.matrix(~ group, meta),
+#'   model.matrix(~ 1, meta), outdir = tempfile("sva_job_"),
+#'   value_type = "M", submit = FALSE, dry_run = TRUE)
+#' basename(job$sbatch)
 submit_methyl_svs_slurm <- function(
     meth_mat,
     mod,
@@ -523,7 +644,7 @@ submit_methyl_svs_slurm <- function(
     cpus_per_task = 16L,
     mem_gb = NULL,                         # auto-estimated if NULL
     time = "12:00:00",
-    partition = NULL,                      # e.g. "fn_medium"; NULL -> cluster default
+    partition = NULL,                      # NULL -> cluster default
     r_module = NULL,
     extra_modules = character(0),
     openblas_so = NULL,                    # optional LD_PRELOAD path to a threaded BLAS
@@ -543,8 +664,7 @@ submit_methyl_svs_slurm <- function(
   dir.create(file.path(outdir, "logs"), recursive = TRUE, showWarnings = FALSE)
   
   build_args <- list(...)
-  # The SVA estimator runs in one process; BLAS may use several threads.
-  if (is.null(build_args$workers))      build_args$workers      <- 1L
+  # SVA runs in one R process; BLAS may use several threads.
   if (is.null(build_args$use_delayed))  build_args$use_delayed  <- FALSE
   if (!is.null(blas_threads)) {
     .sv_positive_integer(blas_threads, "blas_threads")
@@ -641,7 +761,7 @@ submit_methyl_svs_slurm <- function(
   ))
 }
 
-# Locate sbatch: explicit arg -> PATH -> known cluster locations.
+# Locate sbatch: explicit arg -> PATH -> common install locations.
 .sv_find_sbatch <- function(sbatch_bin = NULL) {
   if (!is.null(sbatch_bin) && nzchar(sbatch_bin) && file.exists(sbatch_bin)) {
     return(sbatch_bin)
@@ -650,7 +770,6 @@ submit_methyl_svs_slurm <- function(
   if (nzchar(found)) return(unname(found))
   
   candidates <- c(
-    "/cm/shared/apps/slurm/current/bin/sbatch",  # BigPurple
     "/usr/bin/sbatch",
     "/usr/local/bin/sbatch",
     "/opt/slurm/bin/sbatch"
@@ -735,13 +854,15 @@ invisible(driver_path)
   add("")
   add("set -eo pipefail")   # not -u: module() often references unbound vars
   add("")
-  add("# `module` is a shell function defined by an init script that login shells")
-  add("# source but a non-interactive sbatch shell does not. Source it first, or")
-  add("# `module purge` fails with 'command not found' and -e aborts the job.")
+  # Non-interactive batch shells may not define `module`; source an init
+  # script first. Sites with other locations can set
+  # options(methylomeTools.module_init = c("/path/to/init/bash")).
+  module_init <- getOption(
+    "methylomeTools.module_init",
+    c("/etc/profile.d/modules.sh", "/usr/share/Modules/init/bash")
+  )
   add("if ! command -v module >/dev/null 2>&1; then")
-  add("  for f in /etc/profile.d/modules.sh \\")
-  add("           /usr/share/Modules/init/bash \\")
-  add("           /cm/local/apps/environment-modules/current/init/bash; do")
+  add("  for f in %s; do", paste(shQuote(module_init), collapse = " "))
   add("    [ -r \"$f\" ] && source \"$f\" && break")
   add("  done")
   add("fi")
@@ -854,10 +975,6 @@ invisible(driver_path)
   .svlog_env$messages
 }
 
-.svlog_close <- function() {
-  invisible(NULL)
-}
-
 .sv_time_it <- function(label, expr) {
   t0 <- Sys.time()
   out <- expr
@@ -876,13 +993,9 @@ invisible(driver_path)
     override_hvf,
     hvf_stat,
     missingness_max,
-    impute,
-    impute_method,
-    knn_k,
     center_features,
     scale_features,
     use_delayed,
-    workers,
     blas_threads
 ) {
   list(
@@ -892,19 +1005,14 @@ invisible(driver_path)
     override_hvf = override_hvf,
     hvf_stat = hvf_stat,
     missingness_max = missingness_max,
-    impute = impute,
-    impute_method = impute_method,
-    knn_k = knn_k,
     center_features = center_features,
     scale_features = scale_features,
     use_delayed = use_delayed,
-    workers = workers,
     blas_threads = blas_threads
   )
 }
 
 .sv_validate_prep_inputs <- function(meth_mat, user_cpg_set, cfg) {
-  if (isTRUE(cfg$impute)) stop("Imputation is not implemented; use impute = FALSE")
   if (is.matrix(meth_mat) && !is.numeric(meth_mat)) stop("meth_mat must be numeric")
   if (!(is.matrix(meth_mat) || methods::is(meth_mat, "DelayedMatrix"))) {
     stop("meth_mat must be a matrix or a DelayedMatrix")
@@ -932,9 +1040,6 @@ invisible(driver_path)
   if (!is.numeric(cfg$missingness_max) || length(cfg$missingness_max) != 1L ||
       is.na(cfg$missingness_max) || cfg$missingness_max < 0 || cfg$missingness_max > 1) {
     stop("missingness_max must be a single numeric value in [0, 1]")
-  }
-  if (!is.numeric(cfg$knn_k) || length(cfg$knn_k) != 1L || is.na(cfg$knn_k) || cfg$knn_k < 1) {
-    stop("knn_k must be a positive integer")
   }
   if (!is.null(cfg$n_hvf)) {
     if (!is.numeric(cfg$n_hvf) || length(cfg$n_hvf) != 1L || is.na(cfg$n_hvf) || cfg$n_hvf < 1) {
@@ -1004,7 +1109,7 @@ invisible(driver_path)
 }
 
 
-#### Worker logic
+#### Argument helpers
 
 .sv_positive_integer <- function(x, name) {
   if (!is.numeric(x) || length(x) != 1L || !is.finite(x) ||
@@ -1012,17 +1117,6 @@ invisible(driver_path)
     stop(name, " must be a positive integer")
   }
   invisible(TRUE)
-}
-
-.sv_choose_workers <- function(n_samples, n_cpg, workers = NULL) {
-  if (!is.null(workers)) {
-    .sv_positive_integer(workers, "workers")
-    if (workers > 1L) {
-      warning("workers is retained for compatibility; SVA preprocessing is serial. ",
-              "Use blas_threads for a threaded BLAS.")
-    }
-  }
-  1L
 }
 
 
@@ -1069,7 +1163,7 @@ invisible(driver_path)
 
 #### Missingness + HVF computation
 
-.sv_compute_missingness <- function(meth_mat, use_delayed = TRUE, workers = 1L) {
+.sv_compute_missingness <- function(meth_mat, use_delayed = TRUE) {
   if (use_delayed &&
       methods::is(meth_mat, "DelayedMatrix") &&
       requireNamespace("DelayedMatrixStats", quietly = TRUE)) {
@@ -1140,7 +1234,6 @@ invisible(driver_path)
     
   } else {
     x_mat <- as.matrix(x)
-    # Fast C-level row stats instead of apply() over ~1M rows.
     if (requireNamespace("matrixStats", quietly = TRUE)) {
       if (stat == "mad") {
         vals <- matrixStats::rowMads(x_mat, na.rm = TRUE)
@@ -1179,8 +1272,7 @@ invisible(driver_path)
     override_hvf,
     hvf_stat,
     missingness_max,
-    use_delayed,
-    workers
+    use_delayed
 ) {
   keep_missing <- missing_stats$missing_prop <= missingness_max
   eligible_ids <- missing_stats$cpg_id[keep_missing]
@@ -1255,7 +1347,7 @@ invisible(driver_path)
 }
 
 
-#### Matrix extraction + imputation stub
+#### Matrix extraction
 
 .sv_extract_selected_matrix <- function(meth_mat, selected_cpg_ids) {
   idx <- match(selected_cpg_ids, rownames(meth_mat))
@@ -1263,15 +1355,6 @@ invisible(driver_path)
   x <- as.matrix(x)
   storage.mode(x) <- "double"
   x
-}
-
-.sv_impute_selected_matrix <- function(x, cpg_info, method = "knn_chr", knn_k = 10, workers = 1L) {
-  stop(
-    paste0(
-      "Imputation interface is enabled, but the real chromosome-wise KNN ",
-      "imputation engine has not yet been implemented. Set impute=FALSE for now."
-    )
-  )
 }
 
 
@@ -1387,8 +1470,7 @@ invisible(driver_path)
     diagnostics,
     diagnostics_dir = NULL
 ) {
-  # Prefer Cairo bitmaps everywhere in this function (belt-and-suspenders
-  # alongside type="cairo" in .sv_open_png).
+  # Use Cairo for any bitmap device opened here, as .sv_open_png() does.
   old_bitmap <- getOption("bitmapType")
   if (isTRUE(capabilities("cairo"))) options(bitmapType = "cairo")
   on.exit({ if (!is.null(old_bitmap)) options(bitmapType = old_bitmap) }, add = TRUE)
@@ -1525,7 +1607,7 @@ invisible(driver_path)
 
 #### Runtime summary
 
-.sv_collect_runtime_summary <- function(start_time, input_dim, x_sel, x_sva, feature_plan, n_sv, workers) {
+.sv_collect_runtime_summary <- function(start_time, input_dim, x_sel, x_sva, feature_plan, n_sv) {
   end_time <- Sys.time()
   
   list(
@@ -1539,7 +1621,6 @@ invisible(driver_path)
     n_user_set_used = feature_plan$summary$n_user_set_used,
     n_hvf_used = feature_plan$summary$n_hvf_used,
     n_sv = n_sv,
-    workers = workers,
     object_size_selected = as.character(utils::object.size(x_sel)),
     object_size_sva = as.character(utils::object.size(x_sva))
   )

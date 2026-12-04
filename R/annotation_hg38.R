@@ -1,3 +1,29 @@
+#' Annotate DMRs with hg38 genes, CpG islands and enhancers
+#'
+#' Overlaps regions with annotatr's hg38 gene, CpG island and FANTOM5
+#' enhancer annotations (plus any custom ranges), and adds the nearest gene
+#' and distance to that gene's TSS from `TxDb.Hsapiens.UCSC.hg38.knownGene`.
+#' The first call may download annotation data.
+#'
+#' @param dmr_df Data frame of regions with 1-based, closed coordinates.
+#' @param chr_col,start_col,end_col Coordinate columns; chromosomes may be
+#'   given with or without the `chr` prefix.
+#' @param dmr_id_col Optional ID column; `NULL` numbers the regions.
+#' @param include_intergenic_cpg If `FALSE`, drop the broad "inter-CpG-island"
+#'   category.
+#' @param extra_annotations Optional `GRanges` of extra annotations (for
+#'   example ENCODE cCREs), with optional `type` and `id` metadata columns.
+#'
+#' @return `dmr_df` with added annotation columns: overlapping annotation
+#'   types, CpG island context, gene features, overlapping genes and
+#'   transcripts, promoter and regulatory overlap flags, nearest gene and
+#'   distances to its body and TSS.
+#' @export
+#' @examples
+#' \dontrun{
+#' annotate_hg38_dmrs(data.frame(chr = "chr7", start_1based = 27100000,
+#'                               end_1based = 27101000))
+#' }
 annotate_hg38_dmrs <- function(
     dmr_df,
     chr_col = "chr",

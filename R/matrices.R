@@ -158,6 +158,47 @@
 # ------------------------------------------------------------
 # Generic one-shot matrix masking/subsetting function
 # ------------------------------------------------------------
+#' Filter methylation matrices by read coverage
+#'
+#' Builds a per-entry pass/fail matrix from read coverage and applies it to a
+#' coverage matrix and any accompanying beta, methylated-count or extra
+#' matrices. Matrices are first restricted to the loci and samples they all
+#' share.
+#'
+#' @param cov_mat Numeric matrix of read coverage, loci in rows and samples in
+#'   columns, with row and column names.
+#' @param beta_mat Optional matrix of beta values with the same layout. If
+#'   `NULL` and `meth_mat` is given, beta is computed as `meth_mat / cov_mat`.
+#' @param meth_mat Optional matrix of methylated read counts.
+#' @param extra_mats Optional named list of further matrices to filter the same
+#'   way.
+#' @param lo.count,hi.count Optional minimum and maximum coverage (inclusive)
+#'   for an entry to pass.
+#' @param lo.perc,hi.perc Optional per-sample coverage percentiles (0 to 100).
+#'   An entry passes when its coverage lies between these percentiles of its
+#'   own sample. Percentiles are computed after the count limits are applied.
+#' @param mode `"mask"` sets failing entries to `NA` and keeps every row.
+#'   `"subset"` keeps rows chosen by `keep_rule` and leaves entries unchanged.
+#' @param keep_rule Row rule for `mode = "subset"`: `"any"` keeps loci where at
+#'   least one sample passes, `"all"` keeps loci where every sample passes, and
+#'   `"max_missing"` keeps loci whose failing fraction is at most
+#'   `max_missing_prop`.
+#' @param max_missing_prop Largest allowed fraction of failing samples per
+#'   locus when `keep_rule = "max_missing"`.
+#' @param return_what Which matrix to return: `"beta"`, `"meth"`, `"cov"`, or
+#'   `"all"` for a named list of every filtered matrix.
+#' @param verbose If `TRUE`, report how many entries and loci were retained.
+#'
+#' @return A filtered matrix, or a named list of matrices when
+#'   `return_what = "all"`.
+#' @seealso [make_coverage_threshold_matrices()] to build several coverage
+#'   bins at once.
+#' @export
+#' @examples
+#' cov <- matrix(c(5, 12, 30, 8, 15, 2), 3,
+#'               dimnames = list(paste0("cpg", 1:3), c("s1", "s2")))
+#' meth <- round(cov * 0.5)
+#' mask_matrices_by_coverage(cov, meth_mat = meth, lo.count = 10)
 mask_matrices_by_coverage <- function(
     cov_mat,
     beta_mat = NULL,
@@ -261,6 +302,37 @@ mask_matrices_by_coverage <- function(
 # - sections: interval bins [thr_i, thr_{i+1})
 # All thresholds can also be combined with lo/hi count/perc filters
 # ------------------------------------------------------------
+#' Build methylation matrices for a series of coverage thresholds
+#'
+#' Calls [mask_matrices_by_coverage()] once per coverage threshold and
+#' returns the results as a named list, for example to compare analyses at
+#' minimum coverage 5, 10 and 20.
+#'
+#' @param beta_base Optional matrix of beta values (loci by samples).
+#' @param meth_mat Optional matrix of methylated read counts. Required when
+#'   `beta_base` is `NULL` and beta values are requested.
+#' @param cov_mat Numeric matrix of read coverage.
+#' @param thresholds Non-negative coverage thresholds.
+#' @param cut_threshold `"default"` builds cumulative bins `[threshold, Inf)`.
+#'   `"sections"` builds disjoint bins between consecutive thresholds,
+#'   `[t1, t2)`, `[t2, t3)`, and so on.
+#' @param mode,keep_rule,max_missing_prop,return_what,extra_mats Passed to
+#'   [mask_matrices_by_coverage()].
+#' @param lo.count,hi.count,lo.perc,hi.perc Additional coverage limits applied
+#'   in every bin, combined with the bin's own limits.
+#' @param verbose If `TRUE`, report each bin and what it retained.
+#'
+#' @return A named list with one element per bin (for example
+#'   `mincov10_Inf`). Each element is what [mask_matrices_by_coverage()]
+#'   returns for that bin.
+#' @export
+#' @examples
+#' cov <- matrix(c(5, 12, 30, 8, 15, 2), 3,
+#'               dimnames = list(paste0("cpg", 1:3), c("s1", "s2")))
+#' meth <- round(cov * 0.5)
+#' bins <- make_coverage_threshold_matrices(meth_mat = meth, cov_mat = cov,
+#'   thresholds = c(5, 10), mode = "mask")
+#' names(bins)
 make_coverage_threshold_matrices <- function(
     beta_base = NULL,
     meth_mat = NULL,
@@ -402,11 +474,34 @@ make_coverage_threshold_matrices <- function(
   
   out
 }
-# 
-
-
-# 
 # Align array probes to user-supplied CpG mappings, averaging available probes.
+#' Map array probe beta values onto CpG identifiers
+#'
+#' Averages the beta values of the array probes mapped to each CpG and,
+#' optionally, renames samples from array identifiers to study sample IDs.
+#'
+#' @param beta_matrix Numeric matrix of beta values with unique probe IDs as
+#'   row names and samples in columns.
+#' @param mapping Data frame with one row per CpG.
+#' @param probe_col Column of `mapping` holding probe IDs. Several probes for
+#'   one CpG are separated by commas.
+#' @param cpg_id_col Column of `mapping` holding unique CpG IDs, used as the
+#'   output row names.
+#' @param sample_metadata Optional data frame used to rename samples.
+#' @param array_sample_col Column of `sample_metadata` matching the column
+#'   names of `beta_matrix`.
+#' @param sample_id_col Column of `sample_metadata` holding the new sample IDs.
+#' @param na.rm If `TRUE`, average the available probes; if `FALSE`, a missing
+#'   value in any mapped probe makes the CpG missing for that sample.
+#'
+#' @return A numeric matrix with one row per row of `mapping`, in the same
+#'   order. CpGs with no matching probe are all `NA`.
+#' @export
+#' @examples
+#' b <- matrix(c(.1, .3, .5, .2, .4, .6), 3,
+#'             dimnames = list(c("p1", "p2", "p3"), c("s1", "s2")))
+#' map <- data.frame(cpg_id = c("cgA", "cgB"), probe_ids = c("p1,p2", "p3"))
+#' align_array_beta_to_cpgs(b, map)
 align_array_beta_to_cpgs <- function(beta_matrix, mapping, probe_col = "probe_ids",
                                      cpg_id_col = "cpg_id", sample_metadata = NULL,
                                      array_sample_col = "array_sample_id",
@@ -441,8 +536,22 @@ align_array_beta_to_cpgs <- function(beta_matrix, mapping, probe_col = "probe_id
   out
 }
 
+#' Convert beta values to M-values
+#'
+#' Computes `log2(beta / (1 - beta))` after clipping values to
+#' `[eps, 1 - eps]` so that 0 and 1 give finite results.
+#'
+#' @param beta_mat Numeric matrix or data frame of beta values in `[0, 1]`.
+#'   Missing values are kept.
+#' @param eps Clipping constant. Values of exactly 0 or 1 become
+#'   `log2(eps / (1 - eps))` or its negative (about -19.9 and 19.9 with the
+#'   default), which can dominate variance-based analyses.
+#'
+#' @return A numeric matrix of M-values with the input's dimensions and names.
+#' @export
+#' @examples
+#' beta_to_m(matrix(c(0.1, 0.5, 0.9), 1))
 beta_to_m <- function(beta_mat, eps = 1e-6) {
-  # Check input
   if (!is.matrix(beta_mat) && !is.data.frame(beta_mat)) {
     stop("beta_mat must be a matrix or data.frame")
   }
@@ -453,7 +562,7 @@ beta_to_m <- function(beta_mat, eps = 1e-6) {
     stop("beta_mat must contain numeric values")
   }
 
-  # Warn if values are outside expected beta range
+  # Beta values must lie in [0, 1]
   if (any(beta_mat < 0 | beta_mat > 1, na.rm = TRUE)) {
     stop("beta values must be between 0 and 1")
   }
@@ -471,6 +580,19 @@ beta_to_m <- function(beta_mat, eps = 1e-6) {
 
 
 # Takes full beta matrix, returns vector of means
+#' Mean beta value per CpG
+#'
+#' @param beta_mat Matrix or data frame of beta values with CpG or probe IDs
+#'   as row names.
+#' @param na.rm If `TRUE`, ignore missing values when averaging.
+#' @param min_non_missing Minimum number of finite values a CpG needs;
+#'   CpGs with fewer get `NA`.
+#'
+#' @return A named numeric vector of mean beta values, one per row.
+#' @export
+#' @examples
+#' b <- matrix(c(.1, .2, NA, .8), 2, dimnames = list(c("cg1", "cg2"), NULL))
+#' calc_mean_cpg_beta(b)
 calc_mean_cpg_beta <- function(
     beta_mat,
     na.rm = TRUE,
@@ -496,6 +618,21 @@ calc_mean_cpg_beta <- function(
 
 
 # Classify mean beta values into hypo / hemi / hyper
+#' Classify beta values as low, intermediate or high methylation
+#'
+#' @param beta_vec Named numeric vector of beta values.
+#' @param hypo_cutoff Values below this are labelled `"hypo"`.
+#' @param hyper_cutoff Values above this are labelled `"hyper"`. Values from
+#'   `hypo_cutoff` to `hyper_cutoff` inclusive are labelled `"hemi"`, meaning
+#'   intermediate methylation.
+#' @param ordered_factor If `TRUE`, return an ordered factor; otherwise a
+#'   character vector.
+#'
+#' @return A vector of states with the names of `beta_vec`; non-finite values
+#'   give `NA`.
+#' @export
+#' @examples
+#' classify_beta_state(c(cg1 = 0.1, cg2 = 0.5, cg3 = 0.9))
 classify_beta_state <- function(
     beta_vec,
     hypo_cutoff = 0.30,
@@ -527,6 +664,24 @@ classify_beta_state <- function(
 
 
 # Summarize one beta matrix
+#' Summarize mean methylation state per CpG
+#'
+#' Combines [calc_mean_cpg_beta()] and [classify_beta_state()] into one table.
+#'
+#' @param beta_mat Matrix or data frame of beta values with CpG IDs as row
+#'   names.
+#' @param platform_name Label stored in the `platform` column, useful when
+#'   stacking tables from several platforms.
+#' @param hypo_cutoff,hyper_cutoff Passed to [classify_beta_state()].
+#' @param min_non_missing Passed to [calc_mean_cpg_beta()].
+#'
+#' @return A data frame with columns `cpg_id`, `platform`, `mean_beta` and
+#'   `beta_state`.
+#' @export
+#' @examples
+#' b <- matrix(c(.1, .5, .9, .2, .6, .8), 3,
+#'             dimnames = list(paste0("cg", 1:3), c("s1", "s2")))
+#' summarize_cpg_beta_states(b, platform_name = "example")
 summarize_cpg_beta_states <- function(
     beta_mat,
     platform_name = "platform",

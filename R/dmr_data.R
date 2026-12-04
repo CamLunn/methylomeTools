@@ -1,4 +1,32 @@
 
+#' Call differentially methylated regions with comb-p
+#'
+#' Formats site-level P values for [ENmix::combp()], runs it in `outdir`, and
+#' reads back the regions with explicit coordinate columns.
+#'
+#' @param dss_res Data frame of site results with `chr`, `pos` and the P value
+#'   column. An optional `cpg_id` column is used as the probe name.
+#' @param outdir Output folder. comb-p writes fixed file names here, so use a
+#'   new folder for each run.
+#' @param p_col Column of `dss_res` holding P values.
+#' @param dist_cutoff Maximum distance in base pairs between neighbouring
+#'   sites in a region (`dist.cutoff` in ENmix).
+#' @param bin_size Bin size in base pairs for the autocorrelation calculation
+#'   (`bin.size` in ENmix).
+#' @param seed P value threshold for a site to start a region (`seed` in
+#'   ENmix). This is not a random seed.
+#' @param n_cores Number of cores ENmix may use.
+#' @param make_plots If `TRUE`, let ENmix draw its region and Manhattan plots.
+#'
+#' @return A list with `input` (the data passed to comb-p) and `dmrs` (a data
+#'   frame of regions with `chr`, `start_1based`, `end_1based`, `width_bp`,
+#'   `start_bed` and the ENmix columns, or `NULL` when no region was found).
+#' @export
+#' @examples
+#' \dontrun{
+#' res <- readRDS("outputs/dss/exposure_merged_results.rds")$main
+#' regions <- run_combp_on_dss(res, outdir = tempfile("combp_"))$dmrs
+#' }
 run_combp_on_dss <- function(
     dss_res,
     outdir = "combp_results",
@@ -117,6 +145,42 @@ run_combp_on_dss <- function(
     dmrs = combp_dmrs
   )
 }
+#' Extract per-sample methylation for one DMR and its surroundings
+#'
+#' Looks up the CpGs of one DMR in a `BSseq` object, adds neighbouring CpGs
+#' within `flank_radius_bp` of the region, and returns read counts, beta
+#' values and coverage status in long format for [plot_dmr_browser()].
+#'
+#' @param bsobj A `BSseq` object.
+#' @param dmr_dms_long Data frame with one row per DMR-CpG pair, usually from
+#'   [make_dmr_site_table()]. Any extra site-level columns (for example DSS
+#'   statistics) are carried through.
+#' @param dmr_id The DMR to extract.
+#' @param metadata Optional sample metadata joined by `sample_id_col`.
+#' @param dmr_id_col,dms_chr_col,dms_pos_col,dmr_chr_col,dmr_start_col,dmr_end_col,dmr_width_col
+#'   Column names in `dmr_dms_long`.
+#' @param sample_id_col Sample ID column name used in the output and in
+#'   `metadata`.
+#' @param min_coverage Observations with lower coverage get no beta value and
+#'   are labelled as below threshold.
+#' @param keep_unobserved If `FALSE`, drop observations without a beta value.
+#' @param keep_dms_statistics If `FALSE`, drop the extra site-level columns.
+#' @param flank_radius_bp Distance in base pairs beyond each DMR boundary
+#'   from which neighbouring CpGs are added.
+#'
+#' @return A list with `dmr_df` (the DMR interval), `window_df`, `cpg_sites`,
+#'   `neighboring_sites`, `methylation_long` (one row per CpG and sample),
+#'   `dmr_sites` and `unmatched_sites`.
+#' @export
+#' @examples
+#' bs <- bsseq::BSseq(chr = rep("chr1", 4), pos = c(99, 100, 110, 111),
+#'   M = matrix(5L, 4, 3), Cov = matrix(10L, 4, 3),
+#'   sampleNames = c("s1", "s2", "s3"))
+#' sites <- make_dmr_site_table(bs,
+#'   data.frame(chr = "chr1", start_1based = 100L, end_1based = 110L))
+#' long <- make_dmr_methylation_long(bs, sites, sites$dmr_id[1],
+#'   min_coverage = 1, flank_radius_bp = 5)
+#' head(long$methylation_long)
 make_dmr_methylation_long <- function(
     bsobj,
     dmr_dms_long,
@@ -127,7 +191,6 @@ make_dmr_methylation_long <- function(
     dmr_id_col = "dmr_id",
     dms_chr_col = "dms_chr",
     dms_pos_col = "dms_pos",
-    dms_row_col = "dms_row",
     dmr_chr_col = "dmr_chr",
     dmr_start_col = "dmr_start",
     dmr_end_col = "dmr_end",
@@ -230,11 +293,7 @@ make_dmr_methylation_long <- function(
   # ============================================================
   # Subset dmr_dms_long to the requested DMR
   # ============================================================
-  
-  # ============================================================
-  # Subset dmr_dms_long to the requested DMR
-  # ============================================================
-  
+
   target_dmr_id <- as.character(dmr_id)
   
   if (length(target_dmr_id) != 1L || is.na(target_dmr_id)) {
@@ -308,37 +367,25 @@ make_dmr_methylation_long <- function(
   }
   
   # ============================================================
-  # Collapse triplicate method rows to one row per CpG
+  # Keep one row per CpG
   # ============================================================
-  
-  site_id_columns <- c(
-    dms_chr_col,
-    dms_pos_col
+
+  # Region-level columns describe the DMR, not the CpG. Every other column
+  # (coordinates, row index and any site statistics joined by the caller,
+  # such as pvals or stat) is carried through per CpG.
+  region_columns <- c(
+    dmr_id_col,
+    dmr_chr_col,
+    dmr_start_col,
+    dmr_end_col,
+    dmr_width_col
   )
-  
-  if (dms_row_col %in% names(selected_dmr_long)) {
-    site_id_columns <- c(
-      dms_row_col,
-      site_id_columns
-    )
-  }
-  
-  # These columns should not vary across significance methods.
-  possible_site_columns <- c(
-    dms_row_col,
-    dms_chr_col,
-    dms_pos_col,
-    "pvalue",
-    "fdr",
-    "direction_value",
-    "direction"
+
+  site_columns <- setdiff(
+    names(selected_dmr_long),
+    region_columns
   )
-  
-  site_columns <- intersect(
-    possible_site_columns,
-    names(selected_dmr_long)
-  )
-  
+
   dmr_sites <- selected_dmr_long |>
     dplyr::select(
       dplyr::all_of(site_columns)
@@ -358,8 +405,8 @@ make_dmr_methylation_long <- function(
       )
     )
   
-  # Detect cases where method rows differ unexpectedly in site-level
-  # statistics, then retain one row per genomic CpG.
+  # Warn when one CpG carries conflicting site-level values, then keep
+  # one row per genomic CpG.
   duplicate_coordinates <- dmr_sites |>
     dplyr::count(
       .data$dms_chr,
@@ -689,14 +736,14 @@ make_dmr_methylation_long <- function(
   if (!keep_dms_statistics) {
     site_information <- site_information |>
       dplyr::select(
-        .data$site_index,
-        .data$dmr_id,
-        .data$chr,
-        .data$pos,
-        .data$cpg_id,
-        .data$bsobj_row,
-        .data$in_dmr,
-        .data$distance_to_dmr_bp
+        "site_index",
+        "dmr_id",
+        "chr",
+        "pos",
+        "cpg_id",
+        "bsobj_row",
+        "in_dmr",
+        "distance_to_dmr_bp"
       )
   }
   
@@ -727,13 +774,12 @@ make_dmr_methylation_long <- function(
           .data$methylated_reads > .data$coverage ~
           "Invalid",
         
-        # In your BSseq object, 0/0 represents an observation
-        # that originally had coverage below 10.
+        # Zero coverage is reported in the below-threshold category.
+        # Filtering pipelines often store masked sites as 0/0.
         .data$coverage == 0 ~
           paste0("Coverage < ", min_coverage),
         
-        # This also protects against BSseq objects that retain
-        # positive coverage below the selected threshold.
+        # Positive coverage below min_coverage.
         .data$coverage < min_coverage ~
           paste0("Coverage < ", min_coverage),
         
@@ -835,7 +881,7 @@ make_dmr_methylation_long <- function(
       .data[[sample_id_col]]
     ) |>
     dplyr::select(
-      -.data$site_index
+      -"site_index"
     )
   
   if (!keep_unobserved) {

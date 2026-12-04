@@ -49,17 +49,28 @@ test_that("SVA rejects invalid designs and stale beta preparations", {
   expect_error(run(null = model.matrix(~ other, meta)), "nested")
   expect_error(run(n = 1.5), "non-negative integer")
   expect_error(run(n = 10), "allow at most")
-  expect_error(run_sva_on_matrix(prep, mod, mod0, sva_method = "two_step"), "svaseq")
+  expect_error(run_sva_on_matrix(prep, mod, mod0, sva_method = "two_step"), "should be")
   prep$cfg$value_type <- "beta"
   prep$preparation_version <- NULL
-  expect_error(run(object = prep), "Rebuild this cached beta preparation")
+  expect_error(run(object = prep), "predates M-value conversion")
 })
 
-test_that("SVA worker requests describe actual process usage", {
-  expect_warning(expect_identical(.sv_choose_workers(100, 1000, 4), 1L), "serial")
-  expect_identical(.sv_choose_workers(100, 1000, NULL), 1L)
-  expect_error(.sv_choose_workers(100, 1000, 1.5), "positive integer")
+test_that("removed SVA arguments are rejected and BLAS threads are validated", {
+  x <- matrix(rnorm(40 * 12), 40,
+              dimnames = list(paste0("cg", 1:40), paste0("s", 1:12)))
+  expect_error(prepare_methyl_matrix(x, value_type = "M", workers = 2,
+                                     verbose = FALSE), "unused argument")
+  expect_error(prepare_methyl_matrix(x, value_type = "M", impute = TRUE,
+                                     verbose = FALSE), "unused argument")
   expect_error(.sv_set_blas_threads(c(1, 2)), "positive integer")
+})
+
+test_that("deprecated aliases warn and forward", {
+  b <- matrix(c(.1, .3), 1, dimnames = list("p1", c("s1", "s2")))
+  map <- data.frame(arraymap_probe_epic_v1 = "p1")
+  qc <- data.frame(Basename = c("s1", "s2"), sample_id = c("A", "B"))
+  expect_warning(out <- process_beta_EPIC(b, qc, map), "deprecated")
+  expect_identical(colnames(out), c("A", "B"))
 })
 
 test_that("SLURM SVA honors an explicit BLAS thread request", {

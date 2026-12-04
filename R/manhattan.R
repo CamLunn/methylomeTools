@@ -1,3 +1,47 @@
+#' Manhattan plot of site-level DSS results
+#'
+#' @param dss_results Data frame of site results, usually the `main` element
+#'   of the merged results from [run_dss_parallel()].
+#' @param chr_col,pos_col,p_col,stat_col,fdr_col Column names for chromosome,
+#'   position, P value, test statistic and FDR.
+#' @param directional If `TRUE`, plot `sign(stat) * -log10(p)` so that
+#'   positive and negative effects appear above and below the axis. Only
+#'   meaningful for tests with a signed statistic.
+#' @param fdr_threshold FDR below which sites count as significant.
+#' @param nominal_p_threshold Optional P value at which to draw a dashed line.
+#' @param point_size,point_alpha Point size and transparency.
+#' @param chromosome_colors At least two colours alternated across
+#'   chromosomes.
+#' @param hypo_color,hyper_color Colours for significant sites with negative
+#'   and positive statistics.
+#' @param highlight_fdr If `TRUE`, colour sites passing `fdr_threshold`.
+#' @param label_top_n Number of most significant sites to label (needs
+#'   ggrepel).
+#' @param label_col Column used for labels; `NULL` labels with coordinates.
+#' @param label_fdr_only If `TRUE`, label only sites passing the FDR
+#'   threshold.
+#' @param max_logp Optional cap on `-log10(p)`.
+#' @param symmetric_y_max Optional y-axis limit for directional plots.
+#' @param chromosome_gap Gap in base pairs between chromosomes.
+#' @param show_chr_boundaries If `TRUE`, draw lines between chromosomes.
+#' @param chr_boundary_color,chr_boundary_linewidth Boundary line style.
+#' @param include_chr,exclude_chr Optional chromosomes to keep or drop, with
+#'   or without the `chr` prefix.
+#' @param title,subtitle Optional plot titles.
+#'
+#' @return An object of class `dss_manhattan_result`: a list with `plot` (a
+#'   ggplot), `plot_data`, `chromosome_info`, `chromosome_boundaries`,
+#'   `labeled_loci` and `diagnostics` (counts of plotted, excluded and
+#'   significant sites).
+#' @export
+#' @examples
+#' set.seed(1)
+#' res <- data.frame(chr = rep(c("chr1", "chr2"), each = 200),
+#'                   pos = rep(seq_len(200) * 1000, 2),
+#'                   pvals = runif(400), stat = rnorm(400))
+#' res$fdr_global <- p.adjust(res$pvals, "BH")
+#' out <- plot_dss_manhattan(res)
+#' out$diagnostics
 plot_dss_manhattan <- function(
     dss_results,
     chr_col = "chr",
