@@ -5,14 +5,23 @@
 .to_numeric_matrix <- function(x, name) {
   if (is.null(x)) return(NULL)
   if (!is.matrix(x)) x <- as.matrix(x)
-  suppressWarnings(mode(x) <- "numeric")
+  if (!is.numeric(x)) {
+    original <- x
+    suppressWarnings(storage.mode(x) <- "double")
+    bad <- is.na(x) & !is.na(original)
+    if (any(bad)) {
+      stop(name, " contains ", sum(bad), " non-numeric value(s), for example '",
+           original[bad][1], "'. Remove ID or text columns before filtering.",
+           call. = FALSE)
+    }
+  }
   if (is.null(rownames(x)) || is.null(colnames(x))) {
     stop(name, " must have rownames (loci) and colnames (samples).")
   }
   x
 }
 
-.align_cov_and_mats <- function(cov_mat, mats) {
+.align_cov_and_mats <- function(cov_mat, mats, verbose = TRUE) {
   mats <- mats[!vapply(mats, is.null, logical(1))]
   if (length(mats) == 0) {
     stop("At least one matrix besides cov_mat must be supplied.")
@@ -28,6 +37,22 @@
   
   if (length(loci_common) == 0) stop("No overlapping loci across supplied matrices.")
   if (length(samp_common) == 0) stop("No overlapping samples across supplied matrices.")
+  
+  all_samples <- unique(c(colnames(cov_mat), unlist(lapply(mats, colnames))))
+  dropped_samples <- setdiff(all_samples, samp_common)
+  if (length(dropped_samples) > 0) {
+    warning(
+      length(dropped_samples), " sample(s) are not present in every matrix and ",
+      "were dropped: ", paste(utils::head(dropped_samples, 5), collapse = ", "),
+      if (length(dropped_samples) > 5) ", ..." else "",
+      call. = FALSE
+    )
+  }
+  all_loci <- unique(c(rownames(cov_mat), unlist(lapply(mats, rownames))))
+  n_dropped_loci <- length(all_loci) - length(loci_common)
+  if (verbose && n_dropped_loci > 0) {
+    message(n_dropped_loci, " locus/loci not present in every matrix were dropped.")
+  }
   
   list(
     cov_mat = cov_mat[loci_common, samp_common, drop = FALSE],
@@ -178,7 +203,8 @@
 #'   An entry passes when its coverage lies between these percentiles of its
 #'   own sample. Percentiles are computed after the count limits are applied.
 #' @param mode `"mask"` sets failing entries to `NA` and keeps every row.
-#'   `"subset"` keeps rows chosen by `keep_rule` and leaves entries unchanged.
+#'   `"subset"` keeps only the rows chosen by `keep_rule` and also sets
+#'   failing entries in those rows to `NA`.
 #' @param keep_rule Row rule for `mode = "subset"`: `"any"` keeps loci where at
 #'   least one sample passes, `"all"` keeps loci where every sample passes, and
 #'   `"max_missing"` keeps loci whose failing fraction is at most
@@ -222,18 +248,21 @@ mask_matrices_by_coverage <- function(
   beta_mat <- .to_numeric_matrix(beta_mat, "beta_mat")
   meth_mat <- .to_numeric_matrix(meth_mat, "meth_mat")
   
-  if (is.null(beta_mat) && !is.null(meth_mat)) {
-    beta_mat <- .compute_beta_from_meth(meth_mat, cov_mat)
-  }
+  compute_beta <- is.null(beta_mat) && !is.null(meth_mat)
   
   mats <- c(
     list(beta = beta_mat, meth = meth_mat, cov = cov_mat),
     extra_mats
   )
   
-  aligned <- .align_cov_and_mats(cov_mat = cov_mat, mats = mats)
+  # Align rows and columns first, so that beta = meth / cov pairs each
+  # locus and sample with its own coverage.
+  aligned <- .align_cov_and_mats(cov_mat = cov_mat, mats = mats, verbose = verbose)
   cov  <- aligned$cov_mat
   mats <- aligned$mats
+  if (compute_beta) {
+    mats <- c(list(beta = .compute_beta_from_meth(mats$meth, cov)), mats)
+  }
   
   pass_mat <- .build_combined_pass_matrix(
     cov_mat  = cov,
@@ -280,7 +309,14 @@ mask_matrices_by_coverage <- function(
       max_missing_prop = max_missing_prop
     )
     
-    out <- lapply(mats, function(m) m[keep_rows, , drop = FALSE])
+    # Keep rows chosen by keep_rule, and set entries that fail the coverage
+    # limits to NA within those rows.
+    pass_kept <- pass_mat[keep_rows, , drop = FALSE]
+    out <- lapply(mats, function(m) {
+      m2 <- m[keep_rows, , drop = FALSE]
+      m2[!pass_kept] <- NA_real_
+      m2
+    })
     
     if (verbose) {
       pct_rows <- round(100 * sum(keep_rows) / length(keep_rows), 2)
