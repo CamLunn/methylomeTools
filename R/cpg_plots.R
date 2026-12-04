@@ -307,7 +307,8 @@
 #' @param pdf_file Optional path; if given, the plot is also saved as a PDF.
 #' @param ncol Number of facet columns.
 #' @param point_alpha,point_size Point transparency and size.
-#' @param tertile_labels Labels for the three tertiles.
+#' @param tertile_labels Labels for the three tertiles. Each sample is
+#'   assigned to one tertile from its value of `group_col`.
 #'
 #' @return A list with `plot` (a ggplot), `plot_df` and `extracted` (the
 #'   beta matrix and site table used).
@@ -353,8 +354,16 @@ plot_top_dml_betas_boxplot <- function(
     min_cov = min_cov
   )
   
-  plot_df <- extracted$beta_long %>%
-    dplyr::filter(!is.na(.group_value), !is.na(beta)) %>%
+  # Assign each sample to one tertile from its phenotype value, once, so the
+  # same sample is in the same tertile in every panel.
+  sample_tertiles <- extracted$beta_long %>%
+    dplyr::distinct(.sample_id, .group_value) %>%
+    dplyr::filter(!is.na(.group_value))
+  if (!is.numeric(sample_tertiles$.group_value)) {
+    stop("group_col must be numeric to split samples into tertiles.",
+         call. = FALSE)
+  }
+  sample_tertiles <- sample_tertiles %>%
     dplyr::mutate(
       group_tertile_num = dplyr::ntile(.group_value, 3),
       group_tertile = factor(
@@ -362,7 +371,12 @@ plot_top_dml_betas_boxplot <- function(
         levels = 1:3,
         labels = tertile_labels
       )
-    )
+    ) %>%
+    dplyr::select(".sample_id", "group_tertile_num", "group_tertile")
+  
+  plot_df <- extracted$beta_long %>%
+    dplyr::filter(!is.na(.group_value), !is.na(beta)) %>%
+    dplyr::left_join(sample_tertiles, by = ".sample_id")
   
   title_text <- if (!is.null(cpg_ids)) {
     paste0(

@@ -188,6 +188,11 @@ prepare_methyl_matrix <- function(
   .svlog_init(log_file = log_file, verbose = verbose)
   
   t0 <- Sys.time()
+  # Restore the caller's random-number state and thread settings on exit.
+  restore_seed <- .save_seed()
+  on.exit(restore_seed(), add = TRUE)
+  restore_threads <- .save_thread_settings()
+  on.exit(restore_threads(), add = TRUE)
   set.seed(seed)
   
   .sv_set_blas_threads(blas_threads, verbose = verbose)
@@ -435,6 +440,11 @@ run_sva_on_matrix <- function(
   .svlog("Starting run_sva_on_matrix()")
   
   t0 <- Sys.time()
+  # Restore the caller's random-number state and thread settings on exit.
+  restore_seed <- .save_seed()
+  on.exit(restore_seed(), add = TRUE)
+  restore_threads <- .save_thread_settings()
+  on.exit(restore_threads(), add = TRUE)
   set.seed(seed)
   .sv_set_blas_threads(blas_threads, verbose = verbose)
   
@@ -1490,11 +1500,13 @@ invisible(driver_path)
         file = file.path(diagnostics_dir, "feature_summary.tsv"),
         sep = "\t", quote = FALSE, row.names = FALSE
       )
+      con <- gzfile(file.path(diagnostics_dir, "selected_feature_table.tsv.gz"), "wt")
       utils::write.table(
         feature_plan$feature_table,
-        file = file.path(diagnostics_dir, "selected_feature_table.tsv.gz"),
+        file = con,
         sep = "\t", quote = FALSE, row.names = FALSE
       )
+      close(con)
     }
   }
   
