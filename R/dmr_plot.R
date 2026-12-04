@@ -1,3 +1,85 @@
+#' Genome-browser style plot of one DMR
+#'
+#' Draws per-sample methylation across a DMR and its surroundings, coloured
+#' by a phenotype, with optional tracks for genes, CpG islands and regulatory
+#' elements. Plotted values are observed beta values; they are not adjusted
+#' for model covariates.
+#'
+#' @param dmr_df Data frame with the DMR interval (`dmr_id`, `chr`, `start`,
+#'   `end`), usually `make_dmr_methylation_long()$dmr_df`.
+#' @param methylation_long Long methylation table, usually
+#'   `make_dmr_methylation_long()$methylation_long`.
+#' @param dmr_id The DMR to plot.
+#' @param phenotype_col Metadata column used for colour.
+#' @param regulatory_df,cpg_islands_df,gene_features_df Optional paths to RDS
+#'   files holding annotation data frames in the same genome build and
+#'   chromosome style.
+#' @param dmr_id_col,sample_col,chr_col,pos_col,beta_col,coverage_col Column
+#'   names in `dmr_df` and `methylation_long`.
+#' @param regulatory_chr_col,regulatory_start_col,regulatory_end_col,regulatory_type_col
+#'   Column names in the regulatory annotation.
+#' @param cpg_chr_col,cpg_start_col,cpg_end_col,cpg_name_col Column names in
+#'   the CpG island annotation.
+#' @param gene_chr_col,gene_start_col,gene_end_col,gene_name_col,gene_id_col,transcript_id_col,gene_feature_col,gene_strand_col
+#'   Column names in the gene feature annotation. Feature values containing
+#'   "exon", "intron" or "tss" are drawn as such.
+#' @param canonical_transcript_id_col Column naming each gene's canonical
+#'   transcript. Required when a gene has several transcripts in the window.
+#' @param region Optional numeric vector `c(start, end)` for the plotting
+#'   window. If `NULL`, the DMR plus `padding` on each side is shown.
+#' @param padding Base pairs added on each side of the DMR.
+#' @param phenotype_type `"categorical"`, `"continuous"`, or `"auto"`.
+#' @param continuous_display For continuous phenotypes, colour by the value
+#'   (`"continuous"`) or by tertile (`"tertiles"`).
+#' @param group_colors Optional named colours for categorical groups.
+#' @param continuous_palette Colours for the continuous scale.
+#' @param plot_means If `TRUE`, plot group means instead of samples (needs a
+#'   categorical phenotype).
+#' @param connect_means If `TRUE`, join group means with lines.
+#' @param mean_linewidth Line width for group means.
+#' @param curve_method Smoothing curve per sample or group: `"loess"`,
+#'   `"gam"` (needs mgcv) or `"none"`.
+#' @param curve_span LOESS span.
+#' @param curve_alpha,curve_linewidth Curve transparency and width.
+#' @param point_alpha Point transparency.
+#' @param point_size_range Range of point sizes; size shows coverage.
+#' @param coverage_limits Optional `c(min, max)` to cap coverage before it is
+#'   mapped to point size.
+#' @param regulatory_colors Named colours for regulatory element types.
+#' @param cpg_island_color,exon_color,intron_color,tss_color Track colours.
+#' @param dmr_highlight_color,dmr_highlight_alpha Colour and transparency of
+#'   the DMR highlight.
+#' @param tss_arrow_length_prop TSS arrow length as a fraction of the window.
+#' @param tss_vertical_nudge Vertical offset of TSS arrows.
+#' @param intron_arrow_spacing Base pairs between strand arrows on introns;
+#'   `NULL` chooses a spacing from the window width.
+#' @param intron_arrow_length_prop Intron arrow length as a fraction of the
+#'   spacing.
+#' @param annotation_arrow_size Arrow head size in the annotation tracks.
+#' @param title Optional plot title.
+#' @param show_sample_legend If `TRUE`, show the phenotype legend.
+#' @param max_gene_transcripts Maximum number of transcripts drawn.
+#' @param relative_track_heights Named relative heights of the
+#'   `methylation`, `genes`, `cpg` and `regulatory` tracks.
+#' @param base_size Base font size.
+#'
+#' @return A list with `plot` (a patchwork object), `methylation_plot_data`,
+#'   `regulatory_annotations`, `cpg_annotations`, `gene_annotations`,
+#'   `selected_dmr` and `plot_region`.
+#' @export
+#' @examples
+#' if (requireNamespace("patchwork", quietly = TRUE)) {
+#'   bs <- bsseq::BSseq(chr = rep("chr1", 6), pos = seq(100, 150, by = 10),
+#'     M = matrix(c(2L, 5L, 8L), 6, 3, byrow = TRUE), Cov = matrix(10L, 6, 3),
+#'     sampleNames = c("s1", "s2", "s3"))
+#'   meta <- data.frame(sample_id = c("s1", "s2", "s3"), age = c(20, 30, 40))
+#'   sites <- make_dmr_site_table(bs,
+#'     data.frame(chr = "chr1", start_1based = 110L, end_1based = 140L))
+#'   long <- make_dmr_methylation_long(bs, sites, sites$dmr_id[1],
+#'     metadata = meta, min_coverage = 1, flank_radius_bp = 20)
+#'   out <- plot_dmr_browser(long$dmr_df, long$methylation_long,
+#'     dmr_id = sites$dmr_id[1], phenotype_col = "age", curve_method = "none")
+#' }
 plot_dmr_browser <- function(
     dmr_df,
     methylation_long,
@@ -1323,8 +1405,8 @@ plot_dmr_browser <- function(
           dplyr::left_join(
             canonical_by_gene |>
               dplyr::select(
-                .data$.plot_gene_id,
-                .data$.resolved_canonical_id_base
+                ".plot_gene_id",
+                ".resolved_canonical_id_base"
               ),
             by = ".plot_gene_id"
           )

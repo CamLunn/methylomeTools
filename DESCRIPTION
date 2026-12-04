@@ -1,7 +1,7 @@
 Package: methylomeTools
 Type: Package
 Title: Methylation Analysis, Parallel Modeling and Genomic Visualization
-Version: 0.1.0.9003
+Version: 0.1.0.9004
 Author: Cam Lunn
 Maintainer: Cam Lunn <cameron.lunn@nyulangone.org>
 Description: Utilities for methylation matrix preparation, surrogate variable
@@ -21,3 +21,5 @@ Suggests: ENmix, annotatr, AnnotationDbi, GenomicFeatures,
     RhpcBLASctl, irlba, Cairo, parallelly, DSS, ggrepel,
     patchwork, mgcv, testthat (>= 3.0.0), BiocManager
 Config/testthat/edition: 3
+Roxygen: list(markdown = TRUE)
+Config/roxygen2/version: 8.1.1

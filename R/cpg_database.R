@@ -4,6 +4,17 @@
   lib_path = NULL
 )
 
+#' Default settings for the CpG metadata database helpers
+#'
+#' Reads the database path, table name and fallback library path from the
+#' options `cpgdb.db_file`, `cpgdb.table_name` and `cpgdb.lib_path`, or from
+#' the `CPGDB_FILE` environment variable.
+#'
+#' @return A list with `db_file`, `table_name` and `lib_path`.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' cpgdb_defaults()
 cpgdb_defaults <- function() {
   list(
     db_file    = getOption("cpgdb.db_file", Sys.getenv("CPGDB_FILE", unset = "")),
@@ -28,9 +39,9 @@ cpgdb_defaults <- function() {
 .MAX_SQL_PARAMS  <- 30000L   # SQLite allows 32766 bound parameters per statement
 
 # ---- Internal helpers ---------------------------------------------------------
-# DBI/RSQLite come from the user's own library; the lab library is only appended
-# (never prepended) as a fallback, so sourcing this file doesn't change which
-# versions of other packages a user's session loads.
+# DBI and RSQLite load from the active library paths. If they are missing and
+# options(cpgdb.lib_path) names a directory, it is appended (never prepended)
+# to .libPaths() so already loaded package versions take precedence.
 .cpgdb_runtime <- function() {
   need <- c("DBI", "RSQLite")
   have <- function() vapply(need, requireNamespace, logical(1), quietly = TRUE)
@@ -55,7 +66,24 @@ cpgdb_defaults <- function() {
   db_file
 }
 
-#' Open a read-only connection. Close it with DBI::dbDisconnect(con).
+#' Open a read-only connection to the CpG metadata database
+#'
+#' @details These helpers query a CpG metadata SQLite database whose
+#'   `cpg_id` values use the `chr.pos.end` format. The database is not
+#'   distributed with the package.
+#' @param db_file Path to the SQLite database. `NULL` uses
+#'   `getOption("cpgdb.db_file")` or the `CPGDB_FILE` environment variable.
+#'
+#' @return A `DBIConnection`. Close it with `DBI::dbDisconnect()`.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' con <- cpgdb_connect()
+#' DBI::dbListTables(con)
+#' DBI::dbDisconnect(con)
+#' }
 cpgdb_connect <- function(db_file = NULL) {
   .cpgdb_runtime()
   con <- DBI::dbConnect(RSQLite::SQLite(), dbname = .cpgdb_path(db_file),
@@ -115,10 +143,31 @@ cpgdb_connect <- function(db_file = NULL) {
 }
 
 # ---- 1) Core fetch ----------------------------------------------------------------
-#' Metadata for the requested CpGs, one row per input ID in input order
-#' (duplicates kept). Adds query_order and requested_cpg_id columns.
-#' @param columns  columns to return (full or short names); NULL = all.
-#' @param strict   TRUE: error if any ID is missing; FALSE: warn and return NA rows.
+#' Fetch metadata for CpG IDs
+#'
+#' @details These helpers query a CpG metadata SQLite database whose
+#'   `cpg_id` values use the `chr.pos.end` format. The database is not
+#'   distributed with the package.
+#' @param cpg_ids Character vector of CpG IDs. Duplicates are kept.
+#' @param columns Columns to return, by full name or without the `anno_`,
+#'   `var_` or `arraymap_` prefix. `NULL` returns all columns.
+#' @param strict If `TRUE`, error when an ID is missing from the database;
+#'   if `FALSE`, warn and return `NA` rows.
+#' @param db_file Path to the SQLite database. `NULL` uses
+#'   `getOption("cpgdb.db_file")` or the `CPGDB_FILE` environment variable.
+#' @param table_name Table to query. `NULL` uses
+#'   `getOption("cpgdb.table_name", "cpg_metadata_master")`.
+#'
+#' @return A data frame with one row per input ID, in input order, with
+#'   `query_order`, `requested_cpg_id` and the requested columns.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' fetch_cpg_meta(c("chr1.10469.10470", "chr1.10471.10472"),
+#'                columns = "cpg_context")
+#' }
 fetch_cpg_meta <- function(cpg_ids,
                            columns = NULL,
                            strict = TRUE,
@@ -164,7 +213,20 @@ fetch_cpg_meta <- function(cpg_ids,
 }
 
 # ---- 2) Annotate CpGs -------------------------------------------------------------
-#' Like fetch_cpg_meta(), without query_order; rownames are the CpG IDs when unique.
+#' Annotate CpG IDs with database metadata
+#'
+#' Like [fetch_cpg_meta()] but without `query_order`, and with the CpG IDs as
+#' row names when they are unique.
+#'
+#' @inheritParams fetch_cpg_meta
+#' @return A data frame with one row per input ID.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' annotate_cpgs("chr1.10469.10470")
+#' }
 annotate_cpgs <- function(cpg_ids,
                           columns = NULL,
                           strict = TRUE,
@@ -177,7 +239,18 @@ annotate_cpgs <- function(cpg_ids,
   out
 }
 
-#' Metadata for the rownames of a beta/M-value matrix, in row order.
+#' Database metadata for the rows of a methylation matrix
+#'
+#' @param mat Matrix or data frame whose row names are CpG IDs.
+#' @inheritParams fetch_cpg_meta
+#' @return A data frame with one row per row of `mat`, in row order.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' meta <- get_metadata_for_beta(beta_matrix, columns = "cpg_context")
+#' }
 get_metadata_for_beta <- function(mat,
                                   columns = NULL,
                                   strict = TRUE,
@@ -188,14 +261,40 @@ get_metadata_for_beta <- function(mat,
 }
 
 # ---- 3) Rule-based variant filters ------------------------------------------------
-#' Rule short name -> base column name (e.g. "ct_ga_no_xy" -> "remove_ct_ga_no_xy").
+#' Column name for a variant filtering rule
+#'
+#' @param rule Short rule name: one of `"xy"`, `"all_dbsnp"`, `"ct_ga"`,
+#'   `"maf1"`, `"maf5"`, or the same with a `"_no_xy"` suffix.
+#' @return The database column holding that rule's removal flag, for example
+#'   `"remove_ct_ga_no_xy"`.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' resolve_remove_rule("ct_ga_no_xy")
 resolve_remove_rule <- function(rule = names(.REMOVE_RULES)) {
   .REMOVE_RULES[[match.arg(rule)]]
 }
 
-#' Named logical vector: TRUE = remove. `rule` is a short name (see .REMOVE_RULES)
-#' or any boolean column name. With strict = FALSE, CpGs not in the DB are flagged
-#' for removal (they have no variant QC).
+#' Removal flags for CpGs under a variant filtering rule
+#'
+#' @param cpg_ids Character vector of CpG IDs.
+#' @param rule Short rule name (see [resolve_remove_rule()]) or the name of
+#'   any logical column in the database.
+#' @param strict If `TRUE`, error when an ID is missing. If `FALSE`, missing
+#'   IDs are flagged for removal because they have no variant information.
+#' @param db_file Path to the SQLite database. `NULL` uses
+#'   `getOption("cpgdb.db_file")` or the `CPGDB_FILE` environment variable.
+#' @param table_name Table to query. `NULL` uses
+#'   `getOption("cpgdb.table_name", "cpg_metadata_master")`.
+#'
+#' @return A named logical vector; `TRUE` means remove.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' get_remove_vector(rownames(beta_matrix), rule = "ct_ga_no_xy")
+#' }
 get_remove_vector <- function(cpg_ids,
                               rule = "ct_ga_no_xy",
                               strict = TRUE,
@@ -212,7 +311,19 @@ get_remove_vector <- function(cpg_ids,
   remove
 }
 
-#' Drop matrix rows flagged by a remove rule.
+#' Drop matrix rows flagged by a variant filtering rule
+#'
+#' @param mat Matrix or data frame whose row names are CpG IDs.
+#' @inheritParams get_remove_vector
+#' @param verbose If `TRUE`, report how many rows were kept.
+#' @return `mat` without the flagged rows.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' filtered <- filter_cpg_matrix(beta_matrix, rule = "ct_ga_no_xy")
+#' }
 filter_cpg_matrix <- function(mat,
                               rule = "ct_ga_no_xy",
                               strict = TRUE,
@@ -227,17 +338,44 @@ filter_cpg_matrix <- function(mat,
 }
 
 # ---- 4) Flexible metadata filter --------------------------------------------------
-#' Keep matrix rows whose metadata pass every filter given (filters left NULL are ignored).
-#' @param maf_pct_max keep CpGs with 1000G MAF <= this (in percent). CpGs with no
-#'                    1000G SNV count as MAF 0 and are kept.
-#' @param maf_pct_min keep CpGs with a 1000G SNV of MAF >= this (in percent).
-#' @param has_snp     TRUE/FALSE: dbSNP155 overlap at the CpG.
-#' @param cpg_context_include/_exclude  CpG_island, CpG_shore, CpG_shelf, OpenSea.
-#' @param epigenetic_include/_exclude   epigenetic_primary values.
-#' @param genic_include/_exclude        genic_primary values (promoter, 5UTR, exon, ...).
-#' @param gene_symbols_include/_exclude matched against genic_gene_symbols.
-#' @param tss_abs_max/_min              absolute distance (bp) to nearest TSS.
-#' @param return  "matrix", "metadata" or "both".
+#' Keep matrix rows whose database metadata pass filters
+#'
+#' Every filter left `NULL` is ignored. CpGs missing from the database never
+#' pass.
+#'
+#' @param mat Matrix or data frame whose row names are CpG IDs.
+#' @param strict If `TRUE`, error when an ID is missing from the database.
+#' @param verbose If `TRUE`, report how many rows were kept.
+#' @param maf_pct_max Keep CpGs whose 1000 Genomes minor allele frequency
+#'   (in percent) is at most this; CpGs without a variant count as 0.
+#' @param maf_pct_min Keep CpGs with a variant of at least this frequency.
+#' @param has_snp `TRUE` or `FALSE`: keep CpGs that do or do not overlap a
+#'   dbSNP variant.
+#' @param cpg_context_include,cpg_context_exclude CpG island context values,
+#'   for example `"CpG_island"`, `"CpG_shore"`, `"CpG_shelf"`, `"OpenSea"`.
+#' @param epigenetic_include,epigenetic_exclude Values of
+#'   `epigenetic_primary`.
+#' @param genic_include,genic_exclude Values of `genic_primary`, for example
+#'   `"promoter"` or `"exon"`.
+#' @param gene_symbols_include,gene_symbols_exclude Gene symbols matched
+#'   against the semicolon-separated `genic_gene_symbols`.
+#' @param tss_abs_max,tss_abs_min Limits on the absolute distance to the
+#'   nearest TSS, in base pairs.
+#' @param return `"matrix"`, `"metadata"` or `"both"`.
+#' @param db_file Path to the SQLite database. `NULL` uses
+#'   `getOption("cpgdb.db_file")` or the `CPGDB_FILE` environment variable.
+#' @param table_name Table to query. `NULL` uses
+#'   `getOption("cpgdb.table_name", "cpg_metadata_master")`.
+#'
+#' @return The filtered matrix, its metadata, or a list with both.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' promoter_cpgs <- subset_matrix_by_metadata(beta_matrix,
+#'   genic_include = "promoter", has_snp = FALSE)
+#' }
 subset_matrix_by_metadata <- function(mat,
                                       strict = TRUE,
                                       verbose = TRUE,
@@ -304,9 +442,26 @@ subset_matrix_by_metadata <- function(mat,
 }
 
 # ---- 5) Region query ------------------------------------------------------------------
-#' CpGs in one or more hg38 regions (1-based, inclusive), using the position index.
-#' Give regions as strings ("chr7:27,100,000-27,250,000") or as chrom/start/end vectors.
-#' With several regions a region_id column says which region each row came from.
+#' CpGs in one or more genomic regions
+#'
+#' @param chrom Chromosome names, or region strings such as
+#'   `"chr7:27,100,000-27,250,000"` when `start` and `end` are `NULL`.
+#' @param start,end Optional 1-based, inclusive start and end positions.
+#' @param columns Columns to return; `NULL` returns all.
+#' @param db_file Path to the SQLite database. `NULL` uses
+#'   `getOption("cpgdb.db_file")` or the `CPGDB_FILE` environment variable.
+#' @param table_name Table to query. `NULL` uses
+#'   `getOption("cpgdb.table_name", "cpg_metadata_master")`.
+#'
+#' @return A data frame of CpGs ordered by position. With several regions, a
+#'   `region_id` column says which region each row came from.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' get_cpgs_in_region("chr7:27,100,000-27,250,000")
+#' }
 get_cpgs_in_region <- function(chrom,
                                start = NULL,
                                end = NULL,
@@ -352,7 +507,23 @@ get_cpgs_in_region <- function(chrom,
 }
 
 # ---- 6) Whole table / column names / build info --------------------------------
-#' Whole table (about 3M rows; pass `columns` to keep memory down).
+#' Read the whole CpG metadata table
+#'
+#' The table can hold millions of rows; pass `columns` to limit memory use.
+#'
+#' @param columns Columns to return; `NULL` returns all.
+#' @param db_file Path to the SQLite database. `NULL` uses
+#'   `getOption("cpgdb.db_file")` or the `CPGDB_FILE` environment variable.
+#' @param table_name Table to query. `NULL` uses
+#'   `getOption("cpgdb.table_name", "cpg_metadata_master")`.
+#' @return A data frame.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' contexts <- get_all_cpg_metadata(columns = c("cpg_id", "cpg_context"))
+#' }
 get_all_cpg_metadata <- function(columns = NULL, db_file = NULL, table_name = NULL) {
   table_name <- table_name %||% cpgdb_defaults()$table_name
   .with_con(function(con) {
@@ -364,6 +535,27 @@ get_all_cpg_metadata <- function(columns = NULL, db_file = NULL, table_name = NU
   }, db_file = db_file)
 }
 
+#' Column names in the CpG metadata table
+#'
+#' `get_anno_columns()`, `get_var_columns()` and `get_arraymap_columns()`
+#' return the columns with the `anno_`, `var_` and `arraymap_` prefixes.
+#'
+#' @param prefix Optional prefix to filter by.
+#' @param include_cpg_id If `TRUE`, include `cpg_id` when filtering by
+#'   prefix.
+#' @param db_file Path to the SQLite database. `NULL` uses
+#'   `getOption("cpgdb.db_file")` or the `CPGDB_FILE` environment variable.
+#' @param table_name Table to query. `NULL` uses
+#'   `getOption("cpgdb.table_name", "cpg_metadata_master")`.
+#' @return A character vector of column names.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' get_cpg_column_names()
+#' get_var_columns()
+#' }
 get_cpg_column_names <- function(prefix = NULL, include_cpg_id = FALSE,
                                  db_file = NULL, table_name = NULL) {
   table_name <- table_name %||% cpgdb_defaults()$table_name
@@ -377,17 +569,34 @@ get_cpg_column_names <- function(prefix = NULL, include_cpg_id = FALSE,
   }, db_file = db_file)
 }
 
+#' @rdname get_cpg_column_names
+#' @export
 get_anno_columns     <- function(include_cpg_id = FALSE, db_file = NULL, table_name = NULL)
   get_cpg_column_names("anno_", include_cpg_id, db_file, table_name)
+#' @rdname get_cpg_column_names
+#' @export
 get_var_columns      <- function(include_cpg_id = FALSE, db_file = NULL, table_name = NULL)
   get_cpg_column_names("var_", include_cpg_id, db_file, table_name)
+#' @rdname get_cpg_column_names
+#' @export
 get_arraymap_columns <- function(include_cpg_id = FALSE, db_file = NULL, table_name = NULL)
   get_cpg_column_names("arraymap_", include_cpg_id, db_file, table_name)
 
-#' Build version, reference files and md5s, summary counts.
+#' Build information for the CpG metadata database
+#'
+#' @inheritParams cpgdb_connect
+#' @return A data frame from the `db_build_info` table: build version,
+#'   reference files with checksums and summary counts.
+#' @family CpG database helpers
+#' @export
+#' @examples
+#' \dontrun{
+#' options(cpgdb.db_file = "/path/to/cpg_metadata.sqlite")
+#' cpgdb_info()
+#' }
 cpgdb_info <- function(db_file = NULL) {
   .with_con(function(con) {
-    if (!DBI::dbExistsTable(con, "db_build_info")) stop("No db_build_info table (DB predates the pipeline).", call. = FALSE)
+    if (!DBI::dbExistsTable(con, "db_build_info")) stop("No db_build_info table in this database; build information is unavailable.", call. = FALSE)
     DBI::dbReadTable(con, "db_build_info")
   }, db_file = db_file)
 }

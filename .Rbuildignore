@@ -6,3 +6,4 @@
 \.bak$
 ^README\.Rmd$
 ^CITATION[.]cff$
+^LICENSE\.md$

@@ -1,100 +1,133 @@
-# Workflow and input conventions
+# Analysis workflow
 
-## Prepare aligned inputs
+This guide walks through a typical analysis: surrogate variables, DSS, regions
+and plots. Each function's help page has the full list of arguments.
 
-Matrices have features in rows and samples in columns. Sample IDs and feature IDs
-are unique, and metadata follows matrix column order. Missing covariates can cause
-model.matrix to omit rows.
+## 1. Line up the inputs
+
+- Matrices have features in rows and samples in columns.
+- Sample IDs and feature IDs are unique.
+- Metadata rows follow the matrix column order.
+
+`model.matrix()` silently drops rows with missing covariates, so check that the
+model matrices have one row per sample.
 
 ```r
-metadata <- metadata[match(colnames(beta_matrix), metadata$sample_id), , drop=FALSE]
+metadata <- metadata[match(colnames(beta_matrix), metadata$sample_id), , drop = FALSE]
 stopifnot(identical(metadata$sample_id, colnames(beta_matrix)))
 rownames(metadata) <- metadata$sample_id
+
 mod <- model.matrix(~ exposure + age + sex + batch, metadata)
 mod0 <- model.matrix(~ age + sex + batch, metadata)
-stopifnot(nrow(mod) == ncol(beta_matrix), qr(mod)$rank == ncol(mod),
+stopifnot(nrow(mod) == ncol(beta_matrix),
+          qr(mod)$rank == ncol(mod),
           qr(mod0)$rank == ncol(mod0))
-sv <- build_methyl_svs(beta_matrix, mod, mod0, value_type="beta",
-  feature_strategy="hvf_only", n_hvf=200000, override_hvf=TRUE,
-  sva_method="irw", num_sv_method="be")
 ```
 
-Pass value_type="M" when supplying already transformed logit values. Feature
-preparation can be cached with prepare_methyl_matrix and reused with
-run_sva_on_matrix for different models on the same cohort. Generic probe IDs are
-accepted; genomic coordinates in chr.pos or chr.start.end form are optional metadata.
+## 2. Estimate surrogate variables
 
-Imputation is not implemented: leave impute=FALSE. With that default, features
-containing any remaining NA after selection are removed. A missingness_max of
-0.05 therefore does not mean incomplete selected features are retained for fitting.
-Preprocessing and SVA each run in one R process. The workers argument is retained
-for compatibility; values above one warn. Threaded BLAS may accelerate matrix
-operations through blas_threads, depending on the installed library. The legacy
-two_step option is rejected because it called svaseq rather than a two-step fit.
-Use irw for methylation M values.
+```r
+sv <- build_methyl_svs(beta_matrix, mod, mod0, value_type = "beta",
+  feature_strategy = "hvf_only", n_hvf = 200000, override_hvf = TRUE,
+  num_sv_method = "be")
+```
 
-Feature ranking uses the supplied scale. Selected beta values are converted to
-log2 M values with endpoint clipping at 1e-6 before centering or fitting. Older
-snapshots did not perform this conversion, so beta-input results differ and older
-beta-input cached preparations are rejected. Cached preparations from the corrected version are reusable
-only for the same samples and preprocessing settings.
+What happens to the data:
 
-## Join SVs and run DSS
+- Features are ranked by variability on the scale you supply, and the top
+  `n_hvf` are kept.
+- With `value_type = "beta"`, the selected features are converted to log2
+  M-values, clipping at 1e-6. Pass `value_type = "M"` if your matrix already
+  holds M-values.
+- `missingness_max` (default 0.05) decides which features are eligible. After
+  selection, any feature that still has a missing value is removed, because SVA
+  needs complete data.
+- Feature IDs can be anything unique. IDs of the form `chr.pos` or
+  `chr.start.end` are also read as coordinates.
 
-The returned n_sv records the estimated SV count. The following join uses sample
-IDs to preserve metadata order.
+To fit several models on the same samples, run `prepare_methyl_matrix()` once
+and pass the result to `run_sva_on_matrix()` for each model. A saved preparation
+is only valid for the same samples and preparation settings.
+
+SVA runs in one R process. `blas_threads` can speed up matrix operations if R
+uses a threaded BLAS library; see [BLAS.md](BLAS.md).
+
+## 3. Add the SVs to the metadata and run DSS
+
+Join the SVs by sample ID rather than by row order.
 
 ```r
 idx <- match(metadata$sample_id, sv$sv$sample_id)
 stopifnot(!anyNA(idx))
-sv_names <- grep("^SV[0-9]+$", names(sv$sv), value=TRUE)
-metadata[sv_names] <- sv$sv[idx, sv_names, drop=FALSE]
+sv_names <- grep("^SV[0-9]+$", names(sv$sv), value = TRUE)
+metadata[sv_names] <- sv$sv[idx, sv_names, drop = FALSE]
+
 fit_formula <- reformulate(c("exposure", "age", "sex", "batch", sv_names))
-run <- run_dss_parallel(bs=bs, meta=metadata, formula=fit_formula,
-  outcome_col="exposure", outcome_type="continuous", sample_id_col="sample_id",
-  n_workers=4, parallel_backend="psock", smoothing=FALSE,
-  partition_mode="chromosome", outdir="outputs/exposure_dss", result_prefix="exposure")
+run <- run_dss_parallel(bs = bs, meta = metadata, formula = fit_formula,
+  outcome_col = "exposure", outcome_type = "continuous",
+  sample_id_col = "sample_id", n_workers = 4, parallel_backend = "psock",
+  smoothing = FALSE, partition_mode = "chromosome",
+  outdir = "outputs/exposure_dss", result_prefix = "exposure")
 results <- readRDS("outputs/exposure_dss/exposure_merged_results.rds")$main
 ```
 
-DSS requires methylated and total read counts; array beta values alone are
-insufficient. SVA adjustment does not replace an explicit biological model.
-canonical_chr_only=TRUE retains chr1..chr22, chrX and chrY by default. For other
-species or chromosome conventions, disable it and set chr_subset explicitly.
+Notes:
 
-Global BH correction is performed over merged P values separately for each named
-test. Per-unit adjusted P values are retained for reference. The correction
-universe is the analyzed merged sites, not all genomic CpGs. Job summaries record
-failed units. Block and chromosome partitioning fit separate subsets and can
-produce different estimates.
-Smoothing forces chromosome partitioning to avoid block boundaries.
+- DSS needs methylated and total read counts. Array beta values are not enough.
+- SVs do not replace modelling the biology you know about.
+- `canonical_chr_only = TRUE` keeps `chr1`-`chr22`, `chrX` and `chrY`. For other
+  species or naming styles, set it to `FALSE` and choose chromosomes with
+  `chr_subset`.
 
-Use fresh output directories. resume=TRUE is only for the exact same input counts
-and settings; the configuration guard compares metadata, loci and model settings,
-but does not hash the complete count matrices. Changed counts require a fresh run.
+Multiple testing:
 
-## Regions and plotting
+- The genome is fitted in separate units (chromosomes or blocks). After merging,
+  Benjamini-Hochberg FDR is recomputed across all analysed sites for each test
+  and stored in `fdr_global`. The per-unit values are kept in `fdrs_per_chr`.
+- Block and chromosome partitions fit different subsets of the data and can
+  give slightly different estimates. Smoothing always uses whole chromosomes.
+- The job summary lists any units that failed.
+
+Output folders:
+
+- Use a new output folder for every analysis.
+- `resume = TRUE` is only for re-running with identical counts and settings. The
+  configuration check compares metadata, loci and model settings, but not the
+  count values themselves.
+
+## 4. Call and plot regions
 
 ```r
-regions <- run_combp_on_dss(results, outdir="outputs/combp",
-  dist_cutoff=300, bin_size=60, seed=0.01, n_cores=4)$dmrs
-# Example significance and minimum-site thresholds
+regions <- run_combp_on_dss(results, outdir = "outputs/combp",
+  dist_cutoff = 300, bin_size = 60, seed = 0.01, n_cores = 4)$dmrs
+# Example thresholds; choose your own.
 regions <- subset(regions, sidak < 0.05 & nprobe >= 3)
+
 sites <- make_dmr_site_table(bs, regions)
-long <- make_dmr_methylation_long(bs, sites, dmr_id=sites$dmr_id[1],
-  metadata=metadata, min_coverage=10, flank_radius_bp=500)
+long <- make_dmr_methylation_long(bs, sites, dmr_id = sites$dmr_id[1],
+  metadata = metadata, min_coverage = 10, flank_radius_bp = 500)
 browser <- plot_dmr_browser(long$dmr_df, long$methylation_long,
-  dmr_id=sites$dmr_id[1], phenotype_col="exposure", curve_method="none")
+  dmr_id = sites$dmr_id[1], phenotype_col = "exposure", curve_method = "none")
 browser$plot
 ```
 
-Empty comb-p results or zero site overlaps provide no region for browser
-selection. plot_top_dml_betas_scatter and plot_top_dml_betas_boxplot accept a BSseq
-object plus DML results and metadata. Their extracted beta values are unadjusted
-observations, even when the DML statistics came from an adjusted model. DMR curves
-are descriptive. Optional browser tracks require RDS annotation tables in matching
-genome assembly, chromosome style and coordinate convention. A plotting window
-cannot show neighboring data that were not extracted: coordinate padding and
-flank_radius_bp should be chosen together.
+In `run_combp_on_dss()`, `seed` is the P value that starts a region. It is not
+a random seed.
 
-The hg38 annotation helper remains explicitly human-specific. Other annotation assemblies require compatible external resources.
+If comb-p finds no regions, or no CpGs fall inside them, there is nothing to
+plot.
+
+About the plots:
+
+- `plot_top_dml_betas_scatter()` and `plot_top_dml_betas_boxplot()` take the
+  `BSseq` object, the DSS results and the metadata.
+- All plots show observed beta values. They are not adjusted for the model's
+  covariates, even when the statistics are.
+- DMR browser curves are descriptive only.
+- Optional browser tracks need RDS annotation tables in the same genome build,
+  chromosome naming style and coordinate convention as your data.
+- The browser can only show CpGs that were extracted, so choose `padding` in
+  `plot_dmr_browser()` and `flank_radius_bp` together.
+
+`annotate_hg38_dmrs()` works for human hg38 only. Other assemblies need their
+own annotation resources.

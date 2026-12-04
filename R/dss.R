@@ -8,6 +8,97 @@
 # Input counts must already be filtered according to the analysis plan.
 # =========================================================
 
+#' Fit DSS multifactor models in parallel across the genome
+#'
+#' Splits the loci of a `BSseq` object into work units (whole chromosomes or
+#' blocks within chromosomes), fits [DSS::DMLfit.multiFactor()] and runs
+#' [DSS::DMLtest.multiFactor()] in each unit, then merges the results and
+#' recomputes Benjamini-Hochberg FDR across all units for each test.
+#'
+#' @param bs A `BSseq` object with methylated (`M`) and total (`Cov`) read
+#'   counts.
+#' @param meta Data frame of sample metadata.
+#' @param formula Model formula, for example `~ exposure + age + SV1`.
+#' @param outcome_col Name of the variable of interest in `meta`.
+#' @param outcome_type `"continuous"`, `"binary"`, `"categorical"`, or
+#'   `"auto"` to infer it: numeric gives continuous, logical or two levels
+#'   gives binary, and three or more levels give categorical.
+#' @param ref Reference level for a binary outcome. `NULL` uses the first
+#'   level.
+#' @param contrast_structure Optional named list of contrasts for a
+#'   categorical outcome. Each element is a list with `case` and `control`
+#'   level vectors, for example `list(A_vs_B = list(case = "A",
+#'   control = "B"))`.
+#' @param multi_group_default Tests for a categorical outcome when no
+#'   contrasts are given: `"term"` (omnibus test of the outcome),
+#'   `"one_vs_rest"` (each level against the mean of the others) or `"none"`.
+#' @param coef,term,Contrast Manual test specification, passed to
+#'   [DSS::DMLtest.multiFactor()]. Give exactly one to bypass the automatic
+#'   test plan.
+#' @param sample_id_col Column of `meta` holding sample IDs that match the
+#'   sample names of `bs`. If `NULL`, rows must already follow the sample
+#'   order of `bs`.
+#' @param smoothing,smoothing.span Passed to [DSS::DMLfit.multiFactor()].
+#'   Smoothing forces `partition_mode = "chromosome"`.
+#' @param backend `"live"` runs the fits in this R session; `"slurm"` writes a
+#'   SLURM array job instead.
+#' @param n_workers Number of parallel workers for the live backend.
+#' @param parallel_backend `"psock"` (separate R processes, any platform) or
+#'   `"fork"` (Unix only).
+#' @param partition_mode `"block"` splits chromosomes into blocks of about
+#'   `target_block_size` loci; `"chromosome"` fits whole chromosomes.
+#'   Different partitions can give slightly different estimates.
+#' @param target_block_size Approximate loci per block in block mode.
+#' @param pin_blas_threads_n BLAS and OpenMP threads per worker.
+#' @param chr_subset Optional chromosomes to analyse.
+#' @param canonical_chr_only If `TRUE`, keep only `chr1`-`chr22`, `chrX` and
+#'   `chrY`. Set to `FALSE` for other naming styles or species.
+#' @param outdir Output folder. Use a new folder for each analysis.
+#' @param result_prefix Prefix for result file names.
+#' @param save_rds If `TRUE`, save per-unit results.
+#' @param save_fit If `TRUE`, also save the fitted model objects.
+#' @param save_compression Compression for saved files: `"gzip"`, `"none"` or
+#'   `"xz"`.
+#' @param save_log_memory If `TRUE`, record memory use per unit.
+#' @param auto_merge If `TRUE`, merge per-unit results when all units finish.
+#' @param resume If `TRUE`, skip units whose results already exist. Only use
+#'   with identical inputs and settings.
+#' @param slurm_partition,slurm_time,slurm_mem,slurm_cpus_per_task,slurm_account
+#'   SLURM settings for `backend = "slurm"`.
+#' @param slurm_module_load Shell lines or module names to load in each task.
+#' @param rscript_path Path to `Rscript` on the compute nodes.
+#' @param slurm_subset_compress Compression for the per-unit input files.
+#' @param verbose If `TRUE`, print progress messages.
+#' @param gc_each_chr If `TRUE`, run garbage collection after each unit.
+#'
+#' @return Invisibly, a list. For the live backend it holds the per-unit
+#'   summary, file paths and `merge_info`; the merged results are saved as
+#'   `<outdir>/<result_prefix>_merged_results.rds`, a named list of data
+#'   frames (one per test, for example `main`) with DSS columns plus
+#'   `fdr_global`. For the SLURM backend it holds the paths of the generated
+#'   scripts, manifest and output folders.
+#' @export
+#' @examples
+#' \donttest{
+#' if (requireNamespace("DSS", quietly = TRUE)) {
+#'   set.seed(1)
+#'   meta <- data.frame(sample_id = paste0("s", 1:8),
+#'                      exposure = rep(0:1, each = 4))
+#'   chr <- rep(c("chr1", "chr2"), each = 50)
+#'   pos <- rep(seq(100, by = 20, length.out = 50), 2)
+#'   cov <- matrix(20L, 100, 8)
+#'   meth <- matrix(rbinom(800, 20, 0.4), 100, 8)
+#'   bs <- bsseq::BSseq(chr = chr, pos = pos, M = meth, Cov = cov,
+#'                      sampleNames = meta$sample_id)
+#'   out <- tempfile("dss_")
+#'   run_dss_parallel(bs, meta, ~ exposure, outcome_col = "exposure",
+#'     outcome_type = "continuous", sample_id_col = "sample_id",
+#'     n_workers = 1, partition_mode = "chromosome", outdir = out,
+#'     verbose = FALSE)
+#'   res <- readRDS(file.path(out, "dss_mf_merged_results.rds"))$main
+#'   head(res)
+#' }
+#' }
 run_dss_parallel <- function(
     bs,
     meta,
@@ -50,7 +141,6 @@ run_dss_parallel <- function(
     save_rds = TRUE,
     save_fit = FALSE,
     save_compression = c("gzip", "none", "xz"),
-    save_test_only = TRUE,
     save_log_memory = TRUE,
     auto_merge = TRUE,
     resume = FALSE,
@@ -58,7 +148,7 @@ run_dss_parallel <- function(
     # slurm options
     slurm_partition = NULL,
     slurm_time = "24:00:00",
-    slurm_mem = "16G",             # per-task; block subsets are small now
+    slurm_mem = "16G",             # per array task; each task loads one unit
     slurm_cpus_per_task = 1,
     slurm_account = NULL,
     slurm_module_load = character(),
@@ -100,8 +190,7 @@ run_dss_parallel <- function(
       OMP_NUM_THREADS = n,
       OPENBLAS_NUM_THREADS = n,
       MKL_NUM_THREADS = n,
-      VECLIB_MAXIMUM_THREADS = n,
-      NUMEXPR_NUM_THREADS = n
+      VECLIB_MAXIMUM_THREADS = n
     )
     if (requireNamespace("RhpcBLASctl", quietly = TRUE)) {
       try(RhpcBLASctl::blas_set_num_threads(as.integer(n)), silent = TRUE)
@@ -385,7 +474,7 @@ run_dss_parallel <- function(
       }
     }
     if (!length(units)) stop("No work units created.")
-    # longest-processing-time-first: hand out biggest blocks earliest
+    # Schedule the largest units first (longest-processing-time-first).
     ord <- order(vapply(units, function(u) length(u$idx), integer(1)), decreasing = TRUE)
     units[ord]
   }
@@ -982,9 +1071,9 @@ run_dss_parallel <- function(
     # Save metadata once.
     safe_save_rds(meta2, meta_file)
     
-    # Pre-write a SMALL subset BSseq object per work unit, and a slurm
-    # manifest that maps task_id -> label, chr, unit_file. Each array task
-    # then loads ONLY its block (huge memory reduction vs full object).
+    # Write one subset BSseq object per work unit and a manifest mapping
+    # task_id -> label, chr, unit_file, so each array task loads only its
+    # own unit rather than the full object.
     msg("Writing ", length(work_units), " per-unit subset objects to: ", units_dir)
     unit_files <- character(length(work_units))
     for (i in seq_along(work_units)) {

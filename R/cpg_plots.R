@@ -287,6 +287,40 @@
 # ------------------------------------------------------------
 # Function 1: Boxplots using tertiles of a continuous variable
 # ------------------------------------------------------------
+#' Box plots of methylation at top sites by phenotype tertile
+#'
+#' Plots observed beta values at the most significant sites (or chosen
+#' sites), grouped into tertiles of a numeric phenotype. Values are not
+#' adjusted for model covariates.
+#'
+#' @param bs A `BSseq` object with the counts used for the DSS fit.
+#' @param dml_table Site results with chromosome, position and FDR columns.
+#' @param meta Sample metadata.
+#' @param sample_id_col Column of `meta` matching the sample names of `bs`.
+#' @param group_col Numeric metadata column plotted against methylation.
+#' @param fdr_col Column of `dml_table` used to rank sites.
+#' @param chr_col,pos_col Coordinate columns of `dml_table`.
+#' @param top_n Number of top-ranked sites to plot when `cpg_ids` is `NULL`.
+#' @param cpg_ids Optional site IDs (`chr.pos` or `chr.pos.pos`) to plot
+#'   instead of the top sites.
+#' @param min_cov Observations with lower coverage are set to missing.
+#' @param pdf_file Optional path; if given, the plot is also saved as a PDF.
+#' @param ncol Number of facet columns.
+#' @param point_alpha,point_size Point transparency and size.
+#' @param tertile_labels Labels for the three tertiles.
+#'
+#' @return A list with `plot` (a ggplot), `plot_df` and `extracted` (the
+#'   beta matrix and site table used).
+#' @export
+#' @examples
+#' set.seed(1)
+#' bs <- bsseq::BSseq(chr = rep("chr1", 5), pos = 1:5 * 100,
+#'   M = matrix(rbinom(60, 20, 0.5), 5), Cov = matrix(20L, 5, 12),
+#'   sampleNames = paste0("s", 1:12))
+#' dml <- data.frame(chr = "chr1", pos = 1:5 * 100, fdr_global = 1:5 / 100)
+#' meta <- data.frame(sample_id = paste0("s", 1:12), age = 20 + 1:12)
+#' out <- plot_top_dml_betas_boxplot(bs, dml, meta, group_col = "age",
+#'   top_n = 2)
 plot_top_dml_betas_boxplot <- function(
     bs,
     dml_table,
@@ -401,6 +435,42 @@ plot_top_dml_betas_boxplot <- function(
 # ------------------------------------------------------------
 # Function 2: Scatterplots using the continuous variable directly
 # ------------------------------------------------------------
+#' Scatter plots of methylation against a phenotype at top sites
+#'
+#' Plots observed beta values at the most significant sites (or chosen
+#' sites) against a numeric phenotype, with Pearson and Spearman correlations.
+#' Values are not adjusted for model covariates.
+#'
+#' @param bs A `BSseq` object with the counts used for the DSS fit.
+#' @param dml_table Site results with chromosome, position and FDR columns.
+#' @param meta Sample metadata.
+#' @param sample_id_col Column of `meta` matching the sample names of `bs`.
+#' @param group_col Numeric metadata column plotted against methylation.
+#' @param fdr_col Column of `dml_table` used to rank sites.
+#' @param chr_col,pos_col Coordinate columns of `dml_table`.
+#' @param top_n Number of top-ranked sites to plot when `cpg_ids` is `NULL`.
+#' @param cpg_ids Optional site IDs (`chr.pos` or `chr.pos.pos`) to plot
+#'   instead of the top sites.
+#' @param min_cov Observations with lower coverage are set to missing.
+#' @param pdf_file Optional path; if given, the plot is also saved as a PDF.
+#' @param ncol Number of facet columns.
+#' @param point_alpha,point_size Point transparency and size.
+#' @param color_col Optional metadata column used for point colour.
+#' @param add_lm If `TRUE`, add a linear fit to each panel.
+#'
+#' @return A list with `plot` (a ggplot), `plot_df`, `cor_df` (correlations
+#'   per site) and `extracted`.
+#' @export
+#' @examples
+#' set.seed(1)
+#' bs <- bsseq::BSseq(chr = rep("chr1", 5), pos = 1:5 * 100,
+#'   M = matrix(rbinom(60, 20, 0.5), 5), Cov = matrix(20L, 5, 12),
+#'   sampleNames = paste0("s", 1:12))
+#' dml <- data.frame(chr = "chr1", pos = 1:5 * 100, fdr_global = 1:5 / 100)
+#' meta <- data.frame(sample_id = paste0("s", 1:12), age = 20 + 1:12)
+#' out <- plot_top_dml_betas_scatter(bs, dml, meta, group_col = "age",
+#'   top_n = 2)
+#' out$cor_df
 plot_top_dml_betas_scatter <- function(
     bs,
     dml_table,

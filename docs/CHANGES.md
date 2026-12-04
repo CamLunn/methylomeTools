@@ -1,5 +1,44 @@
 # Changes
 
+## 0.1.0.9004
+
+### Breaking changes
+
+These arguments did nothing except warn or error, so they were removed. Code
+that passes them now fails with "unused argument".
+
+- `prepare_methyl_matrix()`, `build_methyl_svs()`: removed `workers`, `impute`,
+  `impute_method` and `knn_k`. SVA always runs in one R process, and features
+  with missing values are always removed. Use `blas_threads` for BLAS threading.
+- `build_methyl_svs()`, `run_sva_on_matrix()`: `sva_method` now accepts only
+  `"irw"`; `"two_step"` was removed.
+- `run_dss_parallel()`: removed `save_test_only`, which was never used.
+- `make_dmr_methylation_long()`: removed `dms_row_col`, which was never used.
+  All site-level columns in `dmr_dms_long` (for example joined DSS statistics)
+  are now carried through, not only a fixed list of names.
+
+### Deprecations
+
+- `run_dss_multifactor_by_chr()`, `make_truseq_mats_by_mincov_from_base()` and
+  `process_beta_EPIC()` now give a deprecation warning. Use
+  `run_dss_parallel()`, `make_coverage_threshold_matrices()` and
+  `align_array_beta_to_cpgs()`.
+
+### Other changes
+
+- SLURM scripts from `submit_methyl_svs_slurm()` no longer contain
+  cluster-specific paths. The module init scripts to try are set with
+  `options(methylomeTools.module_init = ...)`.
+- DSS workers no longer set the unused `NUMEXPR_NUM_THREADS` variable.
+- Help pages are now generated with roxygen2 and every exported function has an
+  example. `tools/update_usage.R` and `docs/FUNCTION_REFERENCE.md` were removed.
+- README and guides were rewritten to describe current behaviour only.
+- Internal clean-up: removed a no-op logging function, a placeholder imputation
+  function and leftover comments. Results are unchanged.
+- `dplyr::select()` calls use strings instead of `.data$`, removing a
+  tidyselect deprecation warning.
+- `LICENSE.md` is excluded from the built package.
+
 ## 0.1.0.9003
 
 - Added a platform-aware BLAS setup guide and linked it from the README and HPC
@@ -46,14 +85,14 @@
   and explicit missing-value handling.
 - Added optional installation-library support, MIT licensing, and citation files.
 
-## Compatibility aliases
+## Deprecated names
 
-| Previous name | Current entry point |
+| Deprecated name | Use instead |
 |---|---|
 | `run_dss_multifactor_by_chr()` | `run_dss_parallel()` |
 | `make_truseq_mats_by_mincov_from_base()` | `make_coverage_threshold_matrices()` |
 | `process_beta_EPIC()` | `align_array_beta_to_cpgs()` |
 
-The historical `process_beta_EPIC()` wrapper retains its argument names and
-`na.rm = FALSE` behavior. Available mapped probes are averaged; unmatched
-mappings remain missing.
+`process_beta_EPIC()` keeps its original argument names and uses
+`na.rm = FALSE`: a CpG is missing for a sample if any of its mapped probes is
+missing. CpGs with no matching probe stay missing.
