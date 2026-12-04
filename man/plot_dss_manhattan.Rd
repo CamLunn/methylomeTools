@@ -43,8 +43,10 @@ of the merged results from \code{\link[=run_dss_parallel]{run_dss_parallel()}}.}
 position, P value, test statistic and FDR.}
 
 \item{directional}{If \code{TRUE}, plot \code{sign(stat) * -log10(p)} so that
-positive and negative effects appear above and below the axis. Only
-meaningful for tests with a signed statistic.}
+positive and negative effects appear above and below the axis. Needs a
+signed statistic; omnibus tests, whose statistic is never negative, give
+an error. For a continuous outcome, "Hyper" means methylation rises with
+the outcome.}
 
 \item{fdr_threshold}{FDR below which sites count as significant.}
 

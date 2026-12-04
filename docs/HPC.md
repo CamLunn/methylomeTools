@@ -63,7 +63,8 @@ Use `submit_methyl_svs_slurm()`; `inst/examples/slurm_sva.R` shows a full call.
   Otherwise `Rscript` must already be on the batch shell's `PATH`.
 - `openblas_so` is optional. Prefer the R and BLAS setup your cluster supports.
 - More CPUs do not guarantee more BLAS threads; see [BLAS.md](BLAS.md).
-- `blas_threads` set in an interactive session applies to that whole session.
+- Thread settings changed by `blas_threads` are restored when the function
+  returns.
 
 Batch shells may not define the `module` command. The generated script sources
 the first readable init script in `getOption("methylomeTools.module_init")`.
