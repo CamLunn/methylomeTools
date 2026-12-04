@@ -22,9 +22,11 @@
 #' @param outcome_col Name of the variable of interest in `meta`.
 #' @param outcome_type `"continuous"`, `"binary"`, `"categorical"`, or
 #'   `"auto"` to infer it: numeric gives continuous, logical or two levels
-#'   gives binary, and three or more levels give categorical.
+#'   gives binary, and three or more levels give categorical. A numeric
+#'   column with 3 to 10 whole-number values gives a warning, because group
+#'   codes such as 1/2/3 are then fitted as a linear trend.
 #' @param ref Reference level for a binary outcome. `NULL` uses the first
-#'   level.
+#'   level and reports which one. A value that is not a level is an error.
 #' @param contrast_structure Optional named list of contrasts for a
 #'   categorical outcome. Each element is a list with `case` and `control`
 #'   level vectors, for example `list(A_vs_B = list(case = "A",
@@ -198,6 +200,8 @@ run_dss_parallel <- function(
     }
     invisible(NULL)
   }
+  restore_threads <- .save_thread_settings()
+  on.exit(restore_threads(), add = TRUE)
   pin_blas_threads(pin_blas_threads_n)
   
   # block mode + smoothing is unsafe (boundary edge effects). Fall back.
@@ -275,7 +279,19 @@ run_dss_parallel <- function(
   
   coerce_outcome_type_auto <- function(x) {
     x_non_na <- x[!is.na(x)]
-    if (is.numeric(x_non_na) || is.integer(x_non_na)) return("continuous")
+    if (is.numeric(x_non_na) || is.integer(x_non_na)) {
+      u <- unique(x_non_na)
+      if (length(u) >= 3L && length(u) <= 10L && all(u == round(u))) {
+        warning(
+          outcome_col, " is numeric with only ", length(u), " distinct whole-number ",
+          "values (", paste(sort(u), collapse = ", "), "), so it is treated as ",
+          "continuous (a linear trend). If these are group codes, convert the column ",
+          "to a factor or set outcome_type = \"categorical\".",
+          call. = FALSE
+        )
+      }
+      return("continuous")
+    }
     if (is.logical(x_non_na)) return("binary")
     if (is.factor(x_non_na) || is.character(x_non_na)) {
       u <- unique(as.character(x_non_na))
@@ -340,7 +356,8 @@ run_dss_parallel <- function(
     }
     
     gc_mat <- gc()
-    gc_used_mb <- sum(gc_mat[, "used"] * c(8, 8)) / 1024^2
+    # Column 2 of gc() is memory in use, in Mb, for Ncells and Vcells.
+    gc_used_mb <- sum(gc_mat[, 2])
     
     data.frame(
       rss_mb = rss_mb,
@@ -568,7 +585,18 @@ run_dss_parallel <- function(
       x <- factor(normalize_char_levels(x))
       lv <- levels(x)
       if (length(lv) != 2) stop("Binary outcome requires exactly 2 levels after coercion.")
-      if (is.null(ref) || !ref %in% lv) ref <- lv[1]
+      if (is.null(ref)) {
+        ref <- lv[1]
+        msg("Using '", ref, "' as the reference level of ", outcome_col,
+            "; set ref to choose another.")
+      } else {
+        ref <- normalize_char_levels(ref)
+        if (length(ref) != 1L || !ref %in% lv) {
+          stop("ref = '", paste(ref, collapse = "', '"), "' is not a level of ",
+               outcome_col, ". Levels are: ", paste(lv, collapse = ", "), ".",
+               call. = FALSE)
+        }
+      }
       x <- stats::relevel(x, ref = ref)
       meta_df[[outcome_col]] <- x
       
@@ -1071,6 +1099,22 @@ run_dss_parallel <- function(
     # Save metadata once.
     safe_save_rds(meta2, meta_file)
     
+    # Resolve the test plan once, with the same code as the live backend, so
+    # every array task fits the same model and runs the same tests a live run
+    # would. The plan keeps coef, ref and contrasts as R objects, so nothing
+    # has to pass through the shell.
+    test_plan_obj <- build_test_plan(
+      meta_df = meta2, formula = formula, outcome_col = outcome_col,
+      outcome_type_final = outcome_type_final, ref = ref,
+      contrast_structure = contrast_structure, multi_group_default = multi_group_default,
+      coef = coef, term = term, Contrast = Contrast
+    )
+    # A formula keeps its environment, which here would drag the whole
+    # BSseq object into the file. The worker only needs the variable names.
+    environment(test_plan_obj$formula) <- globalenv()
+    plan_file <- file.path(meta_dir, paste0(result_prefix, "_test_plan.rds"))
+    safe_save_rds(test_plan_obj, plan_file)
+    
     # Write one subset BSseq object per work unit and a manifest mapping
     # task_id -> label, chr, unit_file, so each array task loads only its
     # own unit rather than the full object.
@@ -1099,12 +1143,6 @@ run_dss_parallel <- function(
     merge_script  <- file.path(scripts_dir, paste0(result_prefix, "_merge.R"))
     merge_sbatch  <- file.path(scripts_dir, paste0(result_prefix, "_merge.sbatch"))
     
-    # serialize contrast structures if present
-    contrast_file <- file.path(meta_dir, paste0(result_prefix, "_contrast_structure.rds"))
-    if (!is.null(contrast_structure)) safe_save_rds(contrast_structure, contrast_file) else contrast_file <- NA_character_
-    manual_contrast_file <- file.path(meta_dir, paste0(result_prefix, "_manual_contrast.rds"))
-    if (!is.null(Contrast)) safe_save_rds(Contrast, manual_contrast_file) else manual_contrast_file <- NA_character_
-    
     # ---- worker.R : loads ONE pre-subset block, fits, tests, saves ----
     worker_code <- c(
       '## auto-generated DSS block worker',
@@ -1126,33 +1164,6 @@ run_dss_parallel <- function(
       'load_pkg <- function(pkg) if (!requireNamespace(pkg, quietly = TRUE)) stop("Missing package: ", pkg)',
       'for (pkg in c("DSS","bsseq","GenomicRanges","SummarizedExperiment")) load_pkg(pkg)',
       '',
-      'normalize_char_levels <- function(x) trimws(as.character(x))',
-      '',
-      'validate_contrast_structure <- function(cs, levels_outcome) {',
-      '  if (!is.list(cs) || is.null(names(cs)) || any(names(cs) == "")) stop("Bad contrast_structure")',
-      '  for (nm in names(cs)) {',
-      '    one <- cs[[nm]]',
-      '    if (!is.list(one) || !all(c("case","control") %in% names(one))) stop("Bad contrast entry: ", nm)',
-      '    case <- normalize_char_levels(one$case); control <- normalize_char_levels(one$control)',
-      '    if (any(!case %in% levels_outcome)) stop("Unknown case levels in ", nm)',
-      '    if (any(!control %in% levels_outcome)) stop("Unknown control levels in ", nm)',
-      '    if (length(intersect(case, control)) > 0) stop("Overlap in contrast ", nm)',
-      '  }',
-      '  invisible(TRUE)',
-      '}',
-      '',
-      'coerce_outcome_type_auto <- function(x) {',
-      '  x_non_na <- x[!is.na(x)]',
-      '  if (is.numeric(x_non_na) || is.integer(x_non_na)) return("continuous")',
-      '  if (is.logical(x_non_na)) return("binary")',
-      '  if (is.factor(x_non_na) || is.character(x_non_na)) {',
-      '    u <- unique(as.character(x_non_na))',
-      '    if (length(u) == 2) return("binary")',
-      '    return("categorical")',
-      '  }',
-      '  "categorical"',
-      '}',
-      '',
       'get_memory_snapshot_mb <- function() {',
       '  rss_mb <- NA_real_; vmhwm_mb <- NA_real_',
       '  status_file <- "/proc/self/status"',
@@ -1165,71 +1176,13 @@ run_dss_parallel <- function(
       '      rss_mb <- parse_kb(rss_line); vmhwm_mb <- parse_kb(hwm_line)',
       '    }',
       '  }',
-      '  gc_mat <- gc(); gc_used_mb <- sum(gc_mat[, "used"] * c(8, 8)) / 1024^2',
+      '  gc_mat <- gc(); gc_used_mb <- sum(gc_mat[, 2])   ## column 2 = Mb in use',
       '  data.frame(rss_mb = rss_mb, vmhwm_mb = vmhwm_mb, gc_used_mb = gc_used_mb)',
       '}',
       '',
       'write_log_line <- function(log_file, ...) {',
       '  line <- paste0("[", format(Sys.time(), "%Y-%m-%d %H:%M:%S"), "] ", paste0(..., collapse = ""))',
       '  cat(line, "\\n", file = log_file, append = TRUE)',
-      '}',
-      '',
-      'build_test_plan <- function(meta_df, formula, outcome_col, outcome_type_final, ref,',
-      '                            contrast_structure, multi_group_default, coef, term, Contrast) {',
-      '  n_manual <- sum(!is.null(coef), !is.null(term), !is.null(Contrast))',
-      '  manual_mode <- n_manual > 0',
-      '  if (manual_mode) {',
-      '    return(list(mode = "manual", test_plan = list(list(',
-      '      name = "manual",',
-      '      type = if (!is.null(coef)) "coef" else if (!is.null(term)) "term" else "contrast",',
-      '      coef = coef, term = term, Contrast = Contrast',
-      '    )), meta = meta_df, formula = formula, outcome_type_final = outcome_type_final))',
-      '  }',
-      '  term_labels <- attr(stats::terms(formula), "term.labels")',
-      '  cov_terms <- setdiff(term_labels, outcome_col)',
-      '  if (outcome_type_final == "continuous") {',
-      '    return(list(mode = "auto", test_plan = list(list(name = "main", type = "coef", coef = outcome_col)),',
-      '                meta = meta_df, formula = stats::reformulate(c(outcome_col, cov_terms)),',
-      '                outcome_type_final = outcome_type_final))',
-      '  }',
-      '  if (outcome_type_final == "binary") {',
-      '    x <- meta_df[[outcome_col]]',
-      '    if (is.logical(x)) x <- ifelse(x, "TRUE", "FALSE")',
-      '    x <- factor(normalize_char_levels(x)); lv <- levels(x)',
-      '    if (length(lv) != 2) stop("Binary outcome requires 2 levels.")',
-      '    if (is.null(ref) || !ref %in% lv) stop("Invalid ref.")',
-      '    x <- stats::relevel(x, ref = ref); meta_df[[outcome_col]] <- x',
-      '    return(list(mode = "auto", test_plan = list(list(name = "main", type = "coef", coef = outcome_col)),',
-      '                meta = meta_df, formula = stats::reformulate(c(outcome_col, cov_terms)),',
-      '                outcome_type_final = outcome_type_final))',
-      '  }',
-      '  if (outcome_type_final == "categorical") {',
-      '    x <- factor(normalize_char_levels(meta_df[[outcome_col]])); lv <- levels(x)',
-      '    if (length(lv) < 3) stop("Categorical outcome requires 3+ levels.")',
-      '    meta_df[[outcome_col]] <- x',
-      '    formula_fit <- stats::reformulate(c(outcome_col, cov_terms)); plan <- list()',
-      '    if (multi_group_default == "term") {',
-      '      plan[[length(plan) + 1L]] <- list(name = paste0(outcome_col, "_omnibus"), type = "term", term = outcome_col)',
-      '    }',
-      '    if (multi_group_default == "one_vs_rest") {',
-      '      if (is.null(contrast_structure)) {',
-      '        contrast_structure <- setNames(lapply(lv, function(L) list(case = L, control = setdiff(lv, L))),',
-      '                                      paste0(lv, "_vs_rest"))',
-      '      }',
-      '    }',
-      '    if (!is.null(contrast_structure)) {',
-      '      validate_contrast_structure(contrast_structure, lv)',
-      '      for (nm in names(contrast_structure)) {',
-      '        plan[[length(plan) + 1L]] <- list(name = nm, type = "level_contrast",',
-      '          case = normalize_char_levels(contrast_structure[[nm]]$case),',
-      '          control = normalize_char_levels(contrast_structure[[nm]]$control), outcome_col = outcome_col)',
-      '      }',
-      '    }',
-      '    if (!length(plan)) stop("No categorical test plan created.")',
-      '    return(list(mode = "auto", test_plan = plan, meta = meta_df, formula = formula_fit,',
-      '                outcome_type_final = outcome_type_final))',
-      '  }',
-      '  stop("Unhandled outcome type")',
       '}',
       '',
       'build_factor_level_contrast <- function(fit, outcome_col, case, control, meta_df) {',
@@ -1260,15 +1213,7 @@ run_dss_parallel <- function(
       'label <- row$label; chr <- row$chr; unit_file <- row$unit_file',
       '',
       'meta_file <- arg_list[["meta_file"]]',
-      'formula_text <- arg_list[["formula_text"]]',
-      'outcome_col <- arg_list[["outcome_col"]]',
-      'outcome_type <- arg_list[["outcome_type"]]',
-      'ref <- if (identical(arg_list[["ref"]], "NA")) NULL else arg_list[["ref"]]',
-      'coef <- if (identical(arg_list[["coef"]], "NA")) NULL else arg_list[["coef"]]',
-      'term <- if (identical(arg_list[["term"]], "NA")) NULL else arg_list[["term"]]',
-      'contrast_file <- if (identical(arg_list[["contrast_file"]], "NA")) NULL else arg_list[["contrast_file"]]',
-      'manual_contrast_file <- if (identical(arg_list[["manual_contrast_file"]], "NA")) NULL else arg_list[["manual_contrast_file"]]',
-      'multi_group_default <- arg_list[["multi_group_default"]]',
+      'plan_file <- arg_list[["plan_file"]]',
       'smoothing <- as.logical(arg_list[["smoothing"]])',
       'smoothing.span <- as.numeric(arg_list[["smoothing.span"]])',
       'results_dir <- arg_list[["results_dir"]]',
@@ -1281,19 +1226,13 @@ run_dss_parallel <- function(
       '',
       'bs_chr <- readRDS(unit_file)   ## already a small per-block subset',
       'meta <- readRDS(meta_file)',
-      'formula <- stats::as.formula(formula_text)',
-      'contrast_structure <- if (!is.null(contrast_file)) readRDS(contrast_file) else NULL',
-      'Contrast <- if (!is.null(manual_contrast_file)) readRDS(manual_contrast_file) else NULL',
-      'outcome_type_final <- if (identical(outcome_type, "auto")) coerce_outcome_type_auto(meta[[outcome_col]]) else outcome_type',
+      'test_plan_obj <- readRDS(plan_file)   ## resolved once by run_dss_parallel()',
       '',
       'n_loci <- nrow(bs_chr)',
       'mem0 <- get_memory_snapshot_mb()',
       'write_log_line(log_file, "Initial memory MB: rss=", round(mem0$rss_mb,1), ", vmhwm=", round(mem0$vmhwm_mb,1))',
       'write_log_line(log_file, "n loci: ", n_loci)',
       '',
-      'test_plan_obj <- build_test_plan(meta_df = meta, formula = formula, outcome_col = outcome_col,',
-      '  outcome_type_final = outcome_type_final, ref = ref, contrast_structure = contrast_structure,',
-      '  multi_group_default = multi_group_default, coef = coef, term = term, Contrast = Contrast)',
       'meta_use <- test_plan_obj$meta; formula_use <- test_plan_obj$formula',
       'X_preview <- model.matrix(formula_use, data = meta_use)',
       'if (qr(X_preview)$rank < ncol(X_preview)) stop("Rank-deficient design on ", label)',
@@ -1320,7 +1259,7 @@ run_dss_parallel <- function(
       '    stop("Unknown test type: ", tp$type))',
       '  dt <- proc.time()[["elapsed"]] - t0',
       '  write_log_line(log_file, "Test done: ", tp$name, " sec=", round(dt,2), " loci=", nrow(test_res))',
-      '  tests_out[[tp$name]] <- test_res   ## bare table -> same structure as live backend',
+      '  tests_out[[tp$name]] <- test_res',
       '}',
       '',
       'mem1 <- get_memory_snapshot_mb()',
@@ -1370,8 +1309,9 @@ run_dss_parallel <- function(
     )
     writeLines(merge_code, con = merge_script)
     
-    formula_text <- paste(deparse(formula), collapse = "")
     array_n <- nrow(slurm_manifest)
+    # Single-quote each key=value for the shell, escaping embedded quotes.
+    sq <- function(key, value) paste0("  ", shQuote(paste0(key, "=", value), type = "sh"), " \\")
     
     sbatch_lines <- c(
       "#!/bin/bash",
@@ -1396,26 +1336,21 @@ run_dss_parallel <- function(
       "export MKL_NUM_THREADS=1",
       "export VECLIB_MAXIMUM_THREADS=1", "",
       slurm_module_load, "",
-      paste0("MANIFEST='", slurm_manifest_file, "'"),
-      paste0("/usr/bin/time -v ", rscript_path, " ", worker_script, " \\"),
-      paste0("  manifest_file='", slurm_manifest_file, "' \\"),
-      paste0("  task_id=$SLURM_ARRAY_TASK_ID \\"),
-      paste0("  meta_file='", meta_file, "' \\"),
-      paste0("  formula_text='", formula_text, "' \\"),
-      paste0("  outcome_col='", outcome_col, "' \\"),
-      paste0("  outcome_type='", outcome_type, "' \\"),
-      paste0("  ref='", ifelse(is.null(ref), "NA", ref), "' \\"),
-      paste0("  coef='", ifelse(is.null(coef), "NA", as.character(coef)), "' \\"),
-      paste0("  term='", ifelse(is.null(term), "NA", term), "' \\"),
-      paste0("  contrast_file='", ifelse(is.na(contrast_file), "NA", contrast_file), "' \\"),
-      paste0("  manual_contrast_file='", ifelse(is.na(manual_contrast_file), "NA", manual_contrast_file), "' \\"),
-      paste0("  multi_group_default='", multi_group_default, "' \\"),
-      paste0("  smoothing='", ifelse(smoothing, "TRUE", "FALSE"), "' \\"),
-      paste0("  smoothing.span='", smoothing.span, "' \\"),
-      paste0("  results_dir='", results_dir, "' \\"),
-      paste0("  logs_dir='", logs_dir, "' \\"),
-      paste0("  result_prefix='", result_prefix, "' \\"),
-      paste0("  save_fit='", ifelse(save_fit, "TRUE", "FALSE"), "'")
+      "# Report peak memory with GNU time when it is installed.",
+      "TIMER=''",
+      "if [ -x /usr/bin/time ]; then TIMER='/usr/bin/time -v'; fi",
+      paste0("$TIMER ", shQuote(rscript_path, type = "sh"), " ",
+             shQuote(worker_script, type = "sh"), " \\"),
+      sq("manifest_file", slurm_manifest_file),
+      "  task_id=$SLURM_ARRAY_TASK_ID \\",
+      sq("meta_file", meta_file),
+      sq("plan_file", plan_file),
+      sq("smoothing", if (isTRUE(smoothing)) "TRUE" else "FALSE"),
+      sq("smoothing.span", smoothing.span),
+      sq("results_dir", results_dir),
+      sq("logs_dir", logs_dir),
+      sq("result_prefix", result_prefix),
+      paste0("  ", shQuote(paste0("save_fit=", if (isTRUE(save_fit)) "TRUE" else "FALSE"), type = "sh"))
     )
     writeLines(sbatch_lines, con = sbatch_script)
     
@@ -1437,10 +1372,10 @@ run_dss_parallel <- function(
       merge_sbatch_lines, "",
       "set -euo pipefail", "",
       slurm_module_load, "",
-      paste0(rscript_path, " ", merge_script, " \\"),
-      paste0("  results_dir='", results_dir, "' \\"),
-      paste0("  merged_dir='", outdir, "' \\"),
-      paste0("  result_prefix='", result_prefix, "'")
+      paste0(shQuote(rscript_path, type = "sh"), " ", shQuote(merge_script, type = "sh"), " \\"),
+      sq("results_dir", results_dir),
+      sq("merged_dir", outdir),
+      paste0("  ", shQuote(paste0("result_prefix=", result_prefix), type = "sh"))
     )
     writeLines(merge_sbatch_lines, con = merge_sbatch)
     
@@ -1480,6 +1415,7 @@ run_dss_parallel <- function(
       slurm_manifest_file = slurm_manifest_file,
       units_dir = units_dir,
       meta_file = meta_file,
+      plan_file = plan_file,
       results_dir = results_dir,
       logs_dir = logs_dir,
       instructions_file = instr_file,
@@ -1490,6 +1426,19 @@ run_dss_parallel <- function(
   # ----------------------------
   # dispatch
   # ----------------------------
+  # Build the test plan once before any fitting, so that problems such as an
+  # unknown reference level stop the run here rather than in every unit.
+  plan_check <- build_test_plan(
+    meta_df = meta2, formula = formula, outcome_col = outcome_col,
+    outcome_type_final = outcome_type_final, ref = ref,
+    contrast_structure = contrast_structure, multi_group_default = multi_group_default,
+    coef = coef, term = term, Contrast = Contrast
+  )
+  if (!manual_mode && identical(outcome_type_final, "binary") && is.null(ref)) {
+    # Pass the chosen level on to every unit, so the choice is reported once.
+    ref <- levels(plan_check$meta[[outcome_col]])[1]
+  }
+
   if (backend == "live") {
     return(run_live_backend())
   } else {
