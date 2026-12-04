@@ -1,12 +1,11 @@
 # BLAS libraries and SVA threading
 
-BLAS and LAPACK provide matrix operations used by R and SVA. A threaded
-implementation can accelerate some operations, but the benefit depends on matrix
-size, the BLAS build, and the time spent in other parts of the estimator.
+BLAS and LAPACK are the libraries R uses for matrix operations, including those
+inside SVA. A threaded BLAS can speed some of them up. How much depends on the
+matrix size, the BLAS build, and how much time SVA spends elsewhere.
 
-In methylomeTools, `workers` does not create SVA preprocessing processes.
-`blas_threads` requests threads within one R process. DSS process parallelism is
-controlled separately with `n_workers`.
+In methylomeTools, SVA runs in one R process and `blas_threads` asks the BLAS
+library for more threads. DSS parallelism is separate and set with `n_workers`.
 
 ## Identify the library used by R
 
@@ -31,16 +30,17 @@ if (requireNamespace("RhpcBLASctl", quietly = TRUE)) {
 }
 ```
 
-`libRblas.so` is a common R library name. It may be R's reference BLAS, a symlink,
-or another build, so the name alone does not establish threading capability.
-`normalizePath()` resolves a symlink when the file is accessible. BLAS and LAPACK
-may resolve to different files or to the same external library.
+How to read the output:
 
-An empty thread environment variable means no value was explicitly set there;
-libraries may still use defaults. `blas_get_num_procs()` reports available cores
-for a recognized BLAS and can return one when unknown. `omp_get_max_threads()`
-reports an OpenMP setting, not observed BLAS activity. Requested counts and these
-queries do not replace elapsed-time measurements or CPU-usage observations.
+- `libRblas.so` can be R's single-threaded reference BLAS, a symlink to
+  something else, or another build. The name alone does not tell you whether it
+  is threaded; `normalizePath()` follows the symlink.
+- BLAS and LAPACK may point to different files.
+- An empty thread variable only means nothing was set; the library then uses its
+  own default.
+- `blas_get_num_procs()` may return 1 when it does not recognize the library.
+- `omp_get_max_threads()` reports a setting, not what BLAS actually does. To
+  know whether threading helps, time the analysis and watch CPU use.
 
 ## Find available libraries on an HPC
 
@@ -157,8 +157,8 @@ reconstructed <- sweep(s$u, 2, s$d, "*") %*% t(s$v)
 stopifnot(max(abs(x - reconstructed)) < 1e-10)
 ```
 
-Successful execution establishes these small numerical checks in that process;
-it does not establish a performance improvement or validate every analysis.
+Passing this check shows that the library gives correct results for these small
+operations. It says nothing about speed.
 
 ## SLURM submission with methylomeTools
 
@@ -175,7 +175,6 @@ job <- submit_methyl_svs_slurm(
   value_type = "M",
   feature_strategy = "hvf_only",
   n_hvf = 100000,
-  workers = 1,
   cpus_per_task = 4,
   blas_threads = 4,
   openblas_so = blas_library,
@@ -185,12 +184,12 @@ job <- submit_methyl_svs_slurm(
 )
 ```
 
-`r_module = NULL` uses the R executable available in the batch environment. A
-cluster requiring module loading can supply its R module name. The package R
-library, OpenBLAS file, and output directory need to be visible to compute nodes.
-An explicit `blas_threads` count cannot exceed `cpus_per_task`; otherwise the
-thread count defaults to the CPU request. Runtime logs report the BLAS path and
-requested thread count.
+- `r_module = NULL` uses whatever `Rscript` the batch shell finds. Set it if your
+  cluster loads R through a module.
+- The package library, the OpenBLAS file and the output folder must be visible
+  from the compute nodes.
+- `blas_threads` defaults to `cpus_per_task` and cannot exceed it.
+- The job log records the BLAS path and the requested thread count.
 
 ## Performance comparisons
 
