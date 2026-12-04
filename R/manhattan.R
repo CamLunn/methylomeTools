@@ -5,8 +5,10 @@
 #' @param chr_col,pos_col,p_col,stat_col,fdr_col Column names for chromosome,
 #'   position, P value, test statistic and FDR.
 #' @param directional If `TRUE`, plot `sign(stat) * -log10(p)` so that
-#'   positive and negative effects appear above and below the axis. Only
-#'   meaningful for tests with a signed statistic.
+#'   positive and negative effects appear above and below the axis. Needs a
+#'   signed statistic; omnibus tests, whose statistic is never negative, give
+#'   an error. For a continuous outcome, "Hyper" means methylation rises with
+#'   the outcome.
 #' @param fdr_threshold FDR below which sites count as significant.
 #' @param nominal_p_threshold Optional P value at which to draw a dashed line.
 #' @param point_size,point_alpha Point size and transparency.
@@ -250,6 +252,17 @@ plot_dss_manhattan <- function(
       "No rows contain valid chromosome, position, P-value",
       if (directional) ", and statistic" else "",
       " data."
+    )
+  }
+  
+  # Omnibus tests (for example a DSS term test of a 3-level outcome) report a
+  # chi-square statistic, which is never negative and has no direction.
+  if (directional && nrow(dat) > 1 && all(dat$.stat >= 0)) {
+    stop(
+      "directional = TRUE needs a signed statistic, but '", stat_col,
+      "' has no negative values. This is typical of omnibus (chi-square) ",
+      "tests, which have no direction. Use directional = FALSE.",
+      call. = FALSE
     )
   }
   

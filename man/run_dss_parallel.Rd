@@ -59,10 +59,12 @@ counts.}
 
 \item{outcome_type}{\code{"continuous"}, \code{"binary"}, \code{"categorical"}, or
 \code{"auto"} to infer it: numeric gives continuous, logical or two levels
-gives binary, and three or more levels give categorical.}
+gives binary, and three or more levels give categorical. A numeric
+column with 3 to 10 whole-number values gives a warning, because group
+codes such as 1/2/3 are then fitted as a linear trend.}
 
 \item{ref}{Reference level for a binary outcome. \code{NULL} uses the first
-level.}
+level and reports which one. A value that is not a level is an error.}
 
 \item{contrast_structure}{Optional named list of contrasts for a
 categorical outcome. Each element is a list with \code{case} and \code{control}
@@ -93,7 +95,8 @@ SLURM array job instead.}
 
 \item{partition_mode}{\code{"block"} splits chromosomes into blocks of about
 \code{target_block_size} loci; \code{"chromosome"} fits whole chromosomes.
-Different partitions can give slightly different estimates.}
+Without smoothing, both give identical results, because DSS fits each
+CpG separately.}
 
 \item{target_block_size}{Approximate loci per block in block mode.}
 

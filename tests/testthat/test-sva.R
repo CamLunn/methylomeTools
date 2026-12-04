@@ -92,3 +92,47 @@ test_that("SLURM SVA honors an explicit BLAS thread request", {
   expect_true(any(vapply(objects, function(x) is.list(x) && identical(x$blas_threads, 2L),
                          logical(1))))
 })
+
+test_that("SVA functions leave the caller's seed and thread settings unchanged", {
+  skip_if_not_installed("RhpcBLASctl")   # without it, blas_threads only warns
+  set.seed(11)
+  x <- matrix(rnorm(200 * 12), 200,
+              dimnames = list(paste0("cg", 1:200), paste0("s", 1:12)))
+  meta <- data.frame(group = rep(0:1, each = 6), row.names = colnames(x))
+  old_omp <- Sys.getenv("OMP_NUM_THREADS", unset = NA)
+  on.exit(if (is.na(old_omp)) Sys.unsetenv("OMP_NUM_THREADS")
+          else Sys.setenv(OMP_NUM_THREADS = old_omp), add = TRUE)
+  Sys.setenv(OMP_NUM_THREADS = "3")
+
+  set.seed(99)
+  seed_before <- .Random.seed
+  prep <- prepare_methyl_matrix(x, value_type = "M", feature_strategy = "hvf_only",
+    n_hvf = 100, override_hvf = TRUE, seed = 1, blas_threads = 1, verbose = FALSE)
+  expect_identical(.Random.seed, seed_before)
+  expect_identical(Sys.getenv("OMP_NUM_THREADS"), "3")
+
+  run_sva_on_matrix(prep, model.matrix(~ group, meta), model.matrix(~ 1, meta),
+    num_sv_method = "manual", num_sv_manual = 1, seed = 1, blas_threads = 1,
+    verbose = FALSE)
+  expect_identical(.Random.seed, seed_before)
+  expect_identical(Sys.getenv("OMP_NUM_THREADS"), "3")
+})
+
+test_that("the selected feature table is written gzip-compressed", {
+  set.seed(11)
+  x <- matrix(rnorm(200 * 12), 200,
+              dimnames = list(paste0("cg", 1:200), paste0("s", 1:12)))
+  meta <- data.frame(group = rep(0:1, each = 6), row.names = colnames(x))
+  prep <- prepare_methyl_matrix(x, value_type = "M", feature_strategy = "hvf_only",
+    n_hvf = 100, override_hvf = TRUE, verbose = FALSE)
+  dir <- tempfile("diag_")
+  run_sva_on_matrix(prep, model.matrix(~ group, meta), model.matrix(~ 1, meta),
+    num_sv_method = "manual", num_sv_manual = 1, diagnostics = "feature_summary",
+    diagnostics_dir = dir, verbose = FALSE)
+  f <- file.path(dir, "selected_feature_table.tsv.gz")
+  expect_true(file.exists(f))
+  # gzip files start with the bytes 1f 8b.
+  expect_identical(readBin(f, "raw", 2), as.raw(c(0x1f, 0x8b)))
+  tab <- utils::read.delim(gzfile(f))
+  expect_gt(nrow(tab), 0)
+})

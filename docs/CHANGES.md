@@ -1,5 +1,53 @@
 # Changes
 
+## 0.1.0.9005
+
+### Fixes that can change results
+
+- `mask_matrices_by_coverage()`: beta values computed from `meth_mat` are now
+  calculated after the matrices are aligned. Before, a methylated-count matrix
+  whose rows or columns were in a different order from the coverage matrix gave
+  wrong beta values without any error.
+- `mask_matrices_by_coverage(mode = "subset")` and
+  `make_coverage_threshold_matrices()` (which uses subset mode by default) now
+  set entries below the coverage limits to `NA` in the rows they keep. Before,
+  a "mincov10" matrix kept every value of a CpG if any one sample passed.
+- `run_dss_parallel(backend = "slurm")`: the test plan is now resolved once by
+  the same code as the in-process backend and saved for the array tasks. This
+  fixes binary outcomes (array tasks tested the outcome name instead of the
+  design column), `ref = NULL`, numeric `coef` values and formulas or paths
+  containing quotes. Generated scripts no longer require `/usr/bin/time`.
+
+### Fixes that add errors or warnings
+
+- `run_dss_parallel()`: a `ref` that is not a level of a binary outcome is now
+  an error. Before, the first level was used silently, which could flip the
+  sign of every effect. With `ref = NULL`, the chosen level is reported.
+- `run_dss_parallel(outcome_type = "auto")`: a numeric outcome with 3 to 10
+  whole-number values now gives a warning, since group codes would otherwise
+  be fitted as a linear trend.
+- `plot_dss_manhattan(directional = TRUE)` now stops for statistics that are
+  never negative (omnibus tests), instead of labelling every site "Hyper".
+- Matrices with text that cannot be read as numbers now give an error instead
+  of silently becoming `NA`. Samples missing from some matrices are dropped
+  with a warning.
+
+### Other fixes
+
+- `plot_top_dml_betas_boxplot()`: each sample is now assigned to one tertile
+  from its phenotype value. Before, tertiles were computed over all CpG-sample
+  rows, so a sample could fall in different tertiles in different panels.
+- `prepare_methyl_matrix()`, `run_sva_on_matrix()` and `run_dss_parallel()`
+  restore the caller's random-number state and BLAS thread settings on exit.
+- `selected_feature_table.tsv.gz` is now gzip-compressed.
+- DSS memory logs report memory in use correctly (previously too low).
+- `run_combp_on_dss()` defaults to the cores available to the session instead
+  of 10.
+- The two-worker DSS test is skipped under `devtools::load_all()`, because
+  PSOCK workers need an installed copy of the package.
+- Block and chromosome partitions were checked to give identical results
+  without smoothing; the guides and help page no longer say otherwise.
+
 ## 0.1.0.9004
 
 ### Breaking changes

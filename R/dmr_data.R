@@ -15,7 +15,8 @@
 #'   (`bin.size` in ENmix).
 #' @param seed P value threshold for a site to start a region (`seed` in
 #'   ENmix). This is not a random seed.
-#' @param n_cores Number of cores ENmix may use.
+#' @param n_cores Number of cores ENmix may use. Defaults to the cores
+#'   available to this session, minus one.
 #' @param make_plots If `TRUE`, let ENmix draw its region and Manhattan plots.
 #'
 #' @return A list with `input` (the data passed to comb-p) and `dmrs` (a data
@@ -34,7 +35,7 @@ run_combp_on_dss <- function(
     dist_cutoff = 1000,
     bin_size = 310,
     seed = 0.01,
-    n_cores = 10,
+    n_cores = .available_workers(),
     make_plots = FALSE
 ) {
   required <- c("chr", "pos", p_col)

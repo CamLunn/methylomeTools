@@ -45,7 +45,8 @@ instead of the top sites.}
 
 \item{min_cov}{Observations with lower coverage are set to missing.}
 
-\item{tertile_labels}{Labels for the three tertiles.}
+\item{tertile_labels}{Labels for the three tertiles. Each sample is
+assigned to one tertile from its value of \code{group_col}.}
 
 \item{pdf_file}{Optional path; if given, the plot is also saved as a PDF.}
 

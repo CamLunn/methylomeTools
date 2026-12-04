@@ -40,7 +40,8 @@ An entry passes when its coverage lies between these percentiles of its
 own sample. Percentiles are computed after the count limits are applied.}
 
 \item{mode}{\code{"mask"} sets failing entries to \code{NA} and keeps every row.
-\code{"subset"} keeps rows chosen by \code{keep_rule} and leaves entries unchanged.}
+\code{"subset"} keeps only the rows chosen by \code{keep_rule} and also sets
+failing entries in those rows to \code{NA}.}
 
 \item{keep_rule}{Row rule for \code{mode = "subset"}: \code{"any"} keeps loci where at
 least one sample passes, \code{"all"} keeps loci where every sample passes, and

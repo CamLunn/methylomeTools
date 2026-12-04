@@ -11,7 +11,7 @@ run_combp_on_dss(
   dist_cutoff = 1000,
   bin_size = 310,
   seed = 0.01,
-  n_cores = 10,
+  n_cores = .available_workers(),
   make_plots = FALSE
 )
 }
@@ -33,7 +33,8 @@ sites in a region (\code{dist.cutoff} in ENmix).}
 \item{seed}{P value threshold for a site to start a region (\code{seed} in
 ENmix). This is not a random seed.}
 
-\item{n_cores}{Number of cores ENmix may use.}
+\item{n_cores}{Number of cores ENmix may use. Defaults to the cores
+available to this session, minus one.}
 
 \item{make_plots}{If \code{TRUE}, let ENmix draw its region and Manhattan plots.}
 }
