@@ -131,3 +131,46 @@ test_that("block and chromosome partitions give identical results without smooth
   }
   expect_equal(fit("block", 20L)$pvals, fit("chromosome")$pvals, tolerance = 1e-10)
 })
+
+test_that("the PSOCK task function is sent as a small reference, not with the data", {
+  # A function defined inside run_dss_parallel() would carry the whole BSseq
+  # object with every task. The package-level worker must stay small.
+  # Package-level functions are sent as a reference to the namespace. Source
+  # references (kept by load_all) add a fixed ~150 KB, so measure without them.
+  for (f in list(.dss_run_unit_file, .dss_worker_init)) {
+    expect_true(isNamespace(environment(f)))
+    expect_lt(length(serialize(utils::removeSource(f), NULL)), 50000)
+  }
+})
+
+test_that("fork workers, categorical tests and resume give the same results as serial", {
+  skip_if_not_installed("DSS")
+  skip_on_os("windows")
+  d <- dss_test_data(rep(c("a", "b", "c"), each = 4))
+  run <- function(workers, backend = "fork", out = tempfile("dss_"), resume = FALSE) {
+    run_dss_parallel(d$bs, d$meta, ~ group, outcome_col = "group",
+      outcome_type = "categorical", multi_group_default = "one_vs_rest",
+      sample_id_col = "sample_id", partition_mode = "block", target_block_size = 20L,
+      n_workers = workers, parallel_backend = backend, outdir = out,
+      result_prefix = "r", save_compression = "none", resume = resume,
+      verbose = FALSE)
+    out
+  }
+  read_all <- function(out) {
+    res <- readRDS(file.path(out, "r_merged_results.rds"))
+    lapply(res, function(t) t[order(t$chr, t$pos), "pvals"])
+  }
+  serial_dir <- run(1)
+  serial <- read_all(serial_dir)
+  expect_setequal(names(serial), c("a_vs_rest", "b_vs_rest", "c_vs_rest"))
+  expect_equal(read_all(run(2)), serial, tolerance = 1e-10)
+
+  # Resuming a finished run refits nothing and leaves results unchanged.
+  before <- file.info(list.files(file.path(serial_dir, "results_by_chr"),
+                                 full.names = TRUE))$mtime
+  run(1, out = serial_dir, resume = TRUE)
+  after <- file.info(list.files(file.path(serial_dir, "results_by_chr"),
+                                full.names = TRUE))$mtime
+  expect_identical(after, before)
+  expect_equal(read_all(serial_dir), serial, tolerance = 1e-10)
+})
