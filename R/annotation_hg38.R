@@ -3,7 +3,11 @@
 #' Overlaps regions with annotatr's hg38 gene, CpG island and FANTOM5
 #' enhancer annotations (plus any custom ranges), and adds the nearest gene
 #' and distance to that gene's TSS from `TxDb.Hsapiens.UCSC.hg38.knownGene`.
-#' The first call may download annotation data.
+#'
+#' Building the annotations downloads data and takes several minutes. Build
+#' them once with [build_hg38_annotations()], save them to a file, and pass
+#' that file as `annotations` (or set the `methylomeTools.hg38_annotations`
+#' option) so that later calls need no internet access.
 #'
 #' @param dmr_df Data frame of regions with 1-based, closed coordinates.
 #' @param chr_col,start_col,end_col Coordinate columns; chromosomes may be
@@ -13,6 +17,10 @@
 #'   category.
 #' @param extra_annotations Optional `GRanges` of extra annotations (for
 #'   example ENCODE cCREs), with optional `type` and `id` metadata columns.
+#' @param annotations Prebuilt annotations from [build_hg38_annotations()]: a
+#'   path to the saved `.rds` file, or the `GRanges` itself. Defaults to
+#'   `getOption("methylomeTools.hg38_annotations")`; when that is `NULL`, the
+#'   annotations are built in this call, which needs internet access.
 #'
 #' @return `dmr_df` with added annotation columns: overlapping annotation
 #'   types, CpG island context, gene features, overlapping genes and
@@ -31,7 +39,8 @@ annotate_hg38_dmrs <- function(
     end_col = "end_1based",
     dmr_id_col = NULL,
     include_intergenic_cpg = TRUE,
-    extra_annotations = NULL
+    extra_annotations = NULL,
+    annotations = getOption("methylomeTools.hg38_annotations")
 ) {
   
   .require_optional(c("annotatr", "GenomicFeatures", "TxDb.Hsapiens.UCSC.hg38.knownGene", "org.Hs.eg.db", "AnnotationDbi"))
@@ -113,27 +122,10 @@ annotate_hg38_dmrs <- function(
   }
   
   # ----------------------------------------------------------
-  # Build annotatr annotations
+  # Load or build the annotations
   # ----------------------------------------------------------
   
-  annotation_codes <- c(
-    # Promoters, upstream regions, UTRs, exons and introns
-    "hg38_basicgenes",
-    
-    # CpG islands, shores and shelves
-    "hg38_cpgs",
-    
-    # FANTOM5 enhancers
-    "hg38_enhancers_fantom",
-    
-    "hg38_genes_intergenic", "hg38_genes_intronexonboundaries"
-    
-  )
-  
-  annotations_gr <- annotatr::build_annotations(
-    genome = "hg38",
-    annotations = annotation_codes
-  )
+  annotations_gr <- .load_hg38_annotations(annotations)
   
   # Optionally exclude the very broad inter-CpG-island category
   if (!include_intergenic_cpg) {
@@ -546,4 +538,146 @@ annotate_hg38_dmrs <- function(
     )
   
   return(output)
+}
+
+
+# annotatr codes built by build_hg38_annotations(), besides the enhancers.
+.hg38_annotatr_codes <- c(
+  "hg38_basicgenes",                 # 1-5 kb upstream, promoters, UTRs, exons, introns
+  "hg38_cpgs",                       # CpG islands, shores, shelves, inter-CGI
+  "hg38_genes_intergenic",
+  "hg38_genes_intronexonboundaries"
+)
+
+#' Build the hg38 annotations used by annotate_hg38_dmrs()
+#'
+#' Builds annotatr's hg38 gene and CpG island annotations and the FANTOM5
+#' enhancers, and optionally saves them to a file. Run it once on a machine
+#' with internet access, then pass the file to [annotate_hg38_dmrs()] (argument
+#' `annotations`, or the `methylomeTools.hg38_annotations` option): later
+#' calls load it in seconds and need no downloads.
+#'
+#' @param file Optional `.rds` path to save the annotations to. Its folder must
+#'   exist.
+#' @param enhancer_bed The FANTOM5 permissive enhancer BED file (hg19), as a
+#'   URL or a local path. annotatr in Bioconductor 3.20 and earlier fetches it
+#'   over plain HTTP, which fails; this uses the HTTPS address. If the machine
+#'   can't reach it, download the file elsewhere and give its path.
+#' @param overwrite If `FALSE`, an existing `file` is an error.
+#'
+#' @details The enhancers are lifted from hg19 to hg38 with the UCSC chain in
+#'   AnnotationHub (`AH14150`), as annotatr does. Their `id`s
+#'   (`enhancer:1`, ...) number the lifted ranges in genome order. The build
+#'   date, annotatr version and enhancer source are stored in
+#'   `S4Vectors::metadata()` of the result.
+#'
+#' @return Invisibly, a `GRanges` with metadata columns `id`, `tx_id`,
+#'   `gene_id`, `symbol` and `type`.
+#' @export
+#' @examples
+#' \dontrun{
+#' build_hg38_annotations("hg38_annotations.rds")
+#' options(methylomeTools.hg38_annotations = "hg38_annotations.rds")
+#' }
+build_hg38_annotations <- function(
+    file = NULL,
+    enhancer_bed = paste0("https://fantom.gsc.riken.jp/5/datafiles/phase2.0/",
+                          "extra/Enhancers/human_permissive_enhancers_phase_1_and_2.bed.gz"),
+    overwrite = FALSE
+) {
+  .require_optional(c("annotatr", "AnnotationHub", "rtracklayer",
+                      "TxDb.Hsapiens.UCSC.hg38.knownGene", "org.Hs.eg.db"))
+  if (!is.null(file)) {
+    stopifnot(is.character(file), length(file) == 1L)
+    if (file.exists(file) && !isTRUE(overwrite))
+      stop("File exists: ", file, ". Use overwrite = TRUE to replace it.")
+    if (!dir.exists(dirname(file)))
+      stop("Folder does not exist: ", dirname(file))
+  }
+
+  message("Building annotatr hg38 gene and CpG island annotations...")
+  base <- annotatr::build_annotations(genome = "hg38",
+                                      annotations = .hg38_annotatr_codes)
+
+  message("Building FANTOM5 enhancers...")
+  enh <- .build_hg38_fantom_enhancers(enhancer_bed)
+
+  # Same chromosomes, lengths and metadata columns as the annotatr ranges,
+  # so the two combine.
+  keep <- as.character(GenomicRanges::seqnames(enh)) %in% GenomeInfoDb::seqlevels(base)
+  enh <- enh[keep]
+  GenomeInfoDb::seqlevels(enh) <- GenomeInfoDb::seqlevels(base)
+  GenomeInfoDb::seqinfo(enh) <- GenomeInfoDb::seqinfo(base)
+  cols <- names(S4Vectors::mcols(base))
+  for (cl in setdiff(cols, names(S4Vectors::mcols(enh))))
+    S4Vectors::mcols(enh)[[cl]] <- NA_character_
+  S4Vectors::mcols(enh) <- S4Vectors::mcols(enh)[, cols, drop = FALSE]
+
+  annots <- c(base, enh)
+  S4Vectors::metadata(annots) <- list(
+    built = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"),
+    annotatr_version = as.character(utils::packageVersion("annotatr")),
+    annotatr_codes = .hg38_annotatr_codes,
+    enhancer_bed = enhancer_bed,
+    n_enhancers = length(enh)
+  )
+
+  if (!is.null(file)) {
+    saveRDS(annots, file)
+    message("Saved ", length(annots), " annotations to ", file)
+  }
+  invisible(annots)
+}
+
+# FANTOM5 permissive enhancers (hg19 BED), lifted to hg38 as annotatr does.
+.build_hg38_fantom_enhancers <- function(enhancer_bed) {
+  stopifnot(is.character(enhancer_bed), length(enhancer_bed) == 1L)
+  path <- enhancer_bed
+  if (grepl("^(https?|ftp)://", enhancer_bed)) {
+    path <- tempfile(fileext = ".bed.gz")
+    on.exit(unlink(path), add = TRUE)
+    ok <- tryCatch({
+      utils::download.file(enhancer_bed, path, mode = "wb", quiet = TRUE)
+      TRUE
+    }, error = function(e) FALSE, warning = function(w) FALSE)
+    if (!ok || !file.exists(path) || file.size(path) == 0)
+      stop("Could not download ", enhancer_bed, ". On a machine with internet ",
+           "access, download it with:\n  curl -fLO ", enhancer_bed,
+           "\nthen pass the file's path as enhancer_bed.", call. = FALSE)
+  } else if (!file.exists(path)) {
+    stop("enhancer_bed file not found: ", path, call. = FALSE)
+  }
+
+  hg19 <- rtracklayer::import.bed(path)
+  chain <- AnnotationHub::AnnotationHub()[["AH14150"]]   # UCSC hg19ToHg38
+  enh <- sort(unlist(rtracklayer::liftOver(hg19, chain)))
+  enh <- GenomicRanges::granges(enh)
+  S4Vectors::mcols(enh)$id <- paste0("enhancer:", seq_along(enh))
+  S4Vectors::mcols(enh)$tx_id <- NA_character_
+  S4Vectors::mcols(enh)$gene_id <- NA_character_
+  S4Vectors::mcols(enh)$symbol <- NA_character_
+  S4Vectors::mcols(enh)$type <- "hg38_enhancers_fantom"
+  enh
+}
+
+# Annotations for annotate_hg38_dmrs(): a saved file, a GRanges, or NULL to
+# build them now.
+.load_hg38_annotations <- function(annotations) {
+  if (is.null(annotations)) return(build_hg38_annotations())
+  if (is.character(annotations)) {
+    stopifnot(length(annotations) == 1L)
+    if (!file.exists(annotations))
+      stop("Annotation file not found: ", annotations,
+           "\nBuild it with build_hg38_annotations(file = ...).", call. = FALSE)
+    annotations <- readRDS(annotations)
+  }
+  if (!inherits(annotations, "GRanges"))
+    stop("annotations must be a GRanges, the path of one saved with ",
+         "build_hg38_annotations(), or NULL.", call. = FALSE)
+  needed <- c("id", "tx_id", "gene_id", "symbol", "type")
+  missing <- setdiff(needed, names(S4Vectors::mcols(annotations)))
+  if (length(missing))
+    stop("annotations lack metadata columns: ", paste(missing, collapse = ", "),
+         call. = FALSE)
+  annotations
 }
