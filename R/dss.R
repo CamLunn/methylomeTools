@@ -46,7 +46,9 @@
 #'   SLURM array job instead.
 #' @param n_workers Number of parallel workers for the live backend.
 #' @param parallel_backend `"psock"` (separate R processes, any platform) or
-#'   `"fork"` (Unix only).
+#'   `"fork"` (Linux and macOS; workers share the parent's memory). With
+#'   `"psock"`, each work unit is written to `unit_inputs/` in `outdir` and
+#'   each worker reads only its own unit; the files are removed afterwards.
 #' @param partition_mode `"block"` splits chromosomes into blocks of about
 #'   `target_block_size` loci; `"chromosome"` fits whole chromosomes.
 #'   Without smoothing, both give identical results, because DSS fits each
@@ -329,48 +331,6 @@ run_dss_parallel <- function(
       }
     }
     invisible(TRUE)
-  }
-  
-  build_binary_from_levels <- function(x, case_levels, control_levels) {
-    grp <- ifelse(as.character(x) %in% case_levels, "case",
-                  ifelse(as.character(x) %in% control_levels, "control", NA_character_))
-    factor(grp, levels = c("control", "case"))
-  }
-  
-  get_memory_snapshot_mb <- function() {
-    rss_mb <- NA_real_
-    vmhwm_mb <- NA_real_
-    
-    status_file <- "/proc/self/status"
-    if (file.exists(status_file)) {
-      txt <- tryCatch(readLines(status_file, warn = FALSE), error = function(e) character())
-      if (length(txt)) {
-        rss_line <- grep("^VmRSS:", txt, value = TRUE)
-        hwm_line <- grep("^VmHWM:", txt, value = TRUE)
-        parse_kb <- function(z) {
-          if (!length(z)) return(NA_real_)
-          as.numeric(gsub("[^0-9]", "", z)) / 1024
-        }
-        rss_mb <- parse_kb(rss_line)
-        vmhwm_mb <- parse_kb(hwm_line)
-      }
-    }
-    
-    gc_mat <- gc()
-    # Column 2 of gc() is memory in use, in Mb, for Ncells and Vcells.
-    gc_used_mb <- sum(gc_mat[, 2])
-    
-    data.frame(
-      rss_mb = rss_mb,
-      vmhwm_mb = vmhwm_mb,
-      gc_used_mb = gc_used_mb,
-      stringsAsFactors = FALSE
-    )
-  }
-  
-  write_log_line <- function(log_file, ...) {
-    line <- paste0("[", format(Sys.time(), "%Y-%m-%d %H:%M:%S"), "] ", paste0(..., collapse = ""))
-    cat(line, "\n", file = log_file, append = TRUE)
   }
   
   safe_save_rds <- function(obj, path, compress = "gzip") {
@@ -695,191 +655,6 @@ run_dss_parallel <- function(
     stop("Unhandled outcome_type_final: ", outcome_type_final)
   }
   
-  # ----------------------------
-  # build Contrast matrix for factor level comparisons
-  # ----------------------------
-  build_factor_level_contrast <- function(fit, outcome_col, case, control, meta_df) {
-    xcols <- colnames(fit$X)
-    levs <- levels(meta_df[[outcome_col]])
-    ref_level <- levs[1]
-    
-    coef_for_level <- function(level_name) {
-      if (identical(level_name, ref_level)) return(NULL)
-      exact1 <- paste0(outcome_col, level_name)
-      exact2 <- paste0(outcome_col, make.names(level_name))
-      hits <- which(xcols %in% c(exact1, exact2))
-      if (length(hits) == 1) return(hits)
-      hits <- grep(paste0("^", gsub("([.|()\\^{}+$*?]|\\[|\\])", "\\\\\\1", outcome_col)), xcols)
-      hit_names <- xcols[hits]
-      hit_idx <- hits[grepl(make.names(level_name), make.names(hit_names), fixed = TRUE) |
-                        grepl(level_name, hit_names, fixed = TRUE)]
-      if (length(hit_idx) == 1) return(hit_idx)
-      stop("Could not uniquely map factor level '", level_name,
-           "' to fit$X columns. Available: ", paste(xcols, collapse = ", "))
-    }
-    
-    v <- rep(0, ncol(fit$X))
-    w_case <- 1 / length(case)
-    w_ctrl <- 1 / length(control)
-    for (lv in case) { idx <- coef_for_level(lv); if (!is.null(idx)) v[idx] <- v[idx] + w_case }
-    for (lv in control) { idx <- coef_for_level(lv); if (!is.null(idx)) v[idx] <- v[idx] - w_ctrl }
-    matrix(v, ncol = 1)
-  }
-  
-  # ----------------------------
-  # run one work unit (block or chromosome)
-  # ----------------------------
-  run_one_unit <- function(unit, bs_obj, meta_df, formula, outcome_col,
-                           outcome_type_final, ref, contrast_structure,
-                           multi_group_default, coef, term, Contrast,
-                           smoothing, smoothing.span,
-                           results_dir, logs_dir,
-                           result_prefix, save_rds, save_fit,
-                           save_log_memory = TRUE,
-                           save_compression = "gzip",
-                           gc_each_chr = FALSE,
-                           pin_blas_threads_n = 1L) {
-    
-    # each worker pins its own threads (robust for forked / PSOCK procs)
-    Sys.setenv(OMP_NUM_THREADS = pin_blas_threads_n,
-               OPENBLAS_NUM_THREADS = pin_blas_threads_n,
-               MKL_NUM_THREADS = pin_blas_threads_n,
-               VECLIB_MAXIMUM_THREADS = pin_blas_threads_n)
-    if (requireNamespace("RhpcBLASctl", quietly = TRUE)) {
-      try(RhpcBLASctl::blas_set_num_threads(as.integer(pin_blas_threads_n)), silent = TRUE)
-      try(RhpcBLASctl::omp_set_num_threads(as.integer(pin_blas_threads_n)),  silent = TRUE)
-    }
-    
-    label  <- unit$label
-    chr    <- unit$chr
-    idx    <- unit$idx
-    
-    log_file <- file.path(logs_dir, paste0(result_prefix, "_", label, ".log"))
-    res_file <- file.path(results_dir, paste0(result_prefix, "_", label, ".rds"))
-    
-    compress_opt <- switch(save_compression, gzip = "gzip", xz = "xz", none = FALSE, "gzip")
-    
-    t0_total <- proc.time()[["elapsed"]]
-    mem0 <- get_memory_snapshot_mb()
-    write_log_line(log_file, "Starting unit: ", label, " (chr=", chr, ")")
-    write_log_line(log_file, "Initial memory (MB): rss=", round(mem0$rss_mb, 1),
-                   ", vmhwm=", round(mem0$vmhwm_mb, 1),
-                   ", gc_used=", round(mem0$gc_used_mb, 1))
-    
-    n_loci_chr <- length(idx)
-    if (n_loci_chr == 0) {
-      out <- list(chr = chr, label = label, status = "empty", n_loci = 0L, result_file = NA_character_)
-      if (save_rds) safe_save_rds(out, res_file, compress = compress_opt)
-      write_log_line(log_file, "No loci in unit.")
-      return(out)
-    }
-    
-    write_log_line(log_file, "Loci in unit: ", n_loci_chr)
-    bs_chr <- bs_obj[idx, ]   # subset by precomputed indices (block or whole chr)
-    
-    test_plan_obj <- build_test_plan(
-      meta_df = meta_df, formula = formula, outcome_col = outcome_col,
-      outcome_type_final = outcome_type_final, ref = ref,
-      contrast_structure = contrast_structure, multi_group_default = multi_group_default,
-      coef = coef, term = term, Contrast = Contrast
-    )
-    
-    meta_use <- test_plan_obj$meta
-    formula_use <- test_plan_obj$formula
-    
-    X_preview <- model.matrix(formula_use, data = meta_use)
-    if (qr(X_preview)$rank < ncol(X_preview)) {
-      stop("Rank-deficient design matrix on ", label)
-    }
-    
-    write_log_line(log_file, "Formula used: ", paste(format(formula_use), collapse = " "))
-    write_log_line(log_file, "Design columns preview: ", paste(colnames(X_preview), collapse = ", "))
-    
-    t0_fit <- proc.time()[["elapsed"]]
-    fit <- DSS::DMLfit.multiFactor(
-      BSobj = bs_chr, design = meta_use, formula = formula_use,
-      smoothing = smoothing, smoothing.span = smoothing.span
-    )
-    t_fit <- proc.time()[["elapsed"]] - t0_fit
-    
-    write_log_line(log_file, "Fit complete. fit$X cols: ", paste(colnames(fit$X), collapse = ", "))
-    write_log_line(log_file, "Fit time (sec): ", round(t_fit, 2))
-    
-    tests_out <- list()
-    for (tp in test_plan_obj$test_plan) {
-      write_log_line(log_file, "Running test: ", tp$name, " [", tp$type, "]")
-      t0_test <- proc.time()[["elapsed"]]
-      
-      test_res <- switch(
-        tp$type,
-        coef = DSS::DMLtest.multiFactor(fit, coef = tp$coef),
-        term = DSS::DMLtest.multiFactor(fit, term = tp$term),
-        contrast = DSS::DMLtest.multiFactor(fit, Contrast = tp$Contrast),
-        level_contrast = {
-          Cmat <- build_factor_level_contrast(
-            fit = fit, outcome_col = tp$outcome_col,
-            case = tp$case, control = tp$control, meta_df = meta_use
-          )
-          DSS::DMLtest.multiFactor(fit, Contrast = Cmat)
-        },
-        stop("Unknown test type: ", tp$type)
-      )
-      
-      t_test <- proc.time()[["elapsed"]] - t0_test
-      write_log_line(log_file, "Test done: ", tp$name,
-                     " | loci=", nrow(test_res), " | sec=", round(t_test, 2))
-      
-      tests_out[[tp$name]] <- list(
-        test = test_res,
-        summary = list(name = tp$name, type = tp$type, time_sec = t_test, n_loci = nrow(test_res))
-      )
-    }
-    
-    mem1 <- get_memory_snapshot_mb()
-    t_total_pre_save <- proc.time()[["elapsed"]] - t0_total
-    
-    compact_tests <- lapply(tests_out, function(x) x$test)
-    compact_summaries <- lapply(tests_out, function(x) x$summary)
-    
-    out_small <- list(
-      chr = chr,
-      label = label,
-      status = "ok",
-      n_loci = n_loci_chr,
-      tests = compact_tests,
-      test_summaries = compact_summaries,
-      timing_sec = list(fit = t_fit, pre_save_total = t_total_pre_save)
-    )
-    
-    if (isTRUE(save_fit)) out_small$fit <- fit
-    if (isTRUE(save_log_memory)) out_small$memory_mb <- list(start = mem0, end = mem1)
-    
-    t0_save <- proc.time()[["elapsed"]]
-    write_log_line(log_file, "Beginning save: ", res_file, " | compression=", as.character(compress_opt))
-    if (save_rds) safe_save_rds(out_small, res_file, compress = compress_opt)
-    t_save <- proc.time()[["elapsed"]] - t0_save
-    t_total <- proc.time()[["elapsed"]] - t0_total
-    
-    write_log_line(log_file, "Finished save in sec: ", round(t_save, 2))
-    write_log_line(log_file, "Finished unit ", label,
-                   " | total sec=", round(t_total, 2),
-                   " | final rss=", round(mem1$rss_mb, 1),
-                   " | final vmhwm=", round(mem1$vmhwm_mb, 1))
-    
-    if (isTRUE(gc_each_chr)) {
-      rm(bs_chr, fit, tests_out, out_small, compact_tests, compact_summaries)
-      invisible(gc())
-      write_log_line(log_file, "Ran gc() after unit completion.")
-    }
-    
-    list(
-      chr = chr, label = label, status = "ok", n_loci = n_loci_chr,
-      result_file = if (save_rds) res_file else NA_character_,
-      log_file = log_file, fit_time_sec = t_fit, save_time_sec = t_save,
-      total_time_sec = t_total, rss_end_mb = mem1$rss_mb, vmhwm_end_mb = mem1$vmhwm_mb
-    )
-  }
-  
   recalculate_global_fdr <- function(
     merged_df, p_col = "pvals", old_fdr_col = "fdrs",
     new_fdr_col = "fdr_global", overwrite_fdr = FALSE
@@ -967,75 +742,56 @@ run_dss_parallel <- function(
     msg("Live backend: ", n_workers, " workers over ", length(work_units), " work units.")
     msg("Output directory: ", outdir)
     
-    run_fun <- function(unit) {
-      res_file <- file.path(results_dir, paste0(result_prefix, "_", unit$label, ".rds"))
-      if (file.exists(res_file) &&
-          identical(tryCatch(readRDS(res_file)$status, error = function(e) NA), "ok")) {
-        return(list(chr = unit$chr, label = unit$label, status = "ok",
-                    n_loci = NA, result_file = res_file))   # already done, skip
-      }
-      tryCatch(
-        run_one_unit(
-          unit = unit, bs_obj = bs, meta_df = meta2, formula = formula,
-          outcome_col = outcome_col, outcome_type_final = outcome_type_final,
-          ref = ref, contrast_structure = contrast_structure,
-          multi_group_default = multi_group_default, coef = coef, term = term,
-          Contrast = Contrast, smoothing = smoothing, smoothing.span = smoothing.span,
-          results_dir = results_dir, logs_dir = logs_dir, result_prefix = result_prefix,
-          save_rds = save_rds, save_fit = save_fit,
-          save_log_memory = save_log_memory, save_compression = save_compression,
-          gc_each_chr = gc_each_chr,
-          pin_blas_threads_n = pin_blas_threads_n
-        ),
-        error = function(e) {
-          log_file <- file.path(logs_dir, paste0(result_prefix, "_", unit$label, ".log"))
-          write_log_line(log_file, "ERROR: ", conditionMessage(e))
-          list(chr = unit$chr, label = unit$label, status = "error",
-               error = conditionMessage(e), log_file = log_file)
-        }
-      )
-    }
+    # Every unit uses the plan built once at dispatch time.
+    plan <- plan_check
+    settings <- list(
+      smoothing = smoothing, smoothing.span = smoothing.span,
+      results_dir = results_dir, logs_dir = logs_dir, result_prefix = result_prefix,
+      save_rds = save_rds, save_fit = save_fit, save_log_memory = save_log_memory,
+      save_compression = save_compression, gc_each_chr = gc_each_chr,
+      pin_blas_threads_n = pin_blas_threads_n
+    )
+    unit_info <- function(u) list(label = u$label, chr = u$chr, n_loci = length(u$idx))
     
-    if (n_workers == 1L) {
-      res <- lapply(work_units, run_fun)
-    } else if (parallel_backend == "fork" && .Platform$OS.type == "unix") {
-      # dynamic dispatch: largest blocks (front of work_units) handed out first,
-      # smaller blocks backfill as cores free -> balanced wall-clock.
-      res <- parallel::mclapply(
-        work_units, FUN = run_fun,
-        mc.cores = n_workers, mc.preschedule = FALSE
-      )
+    if (n_workers == 1L || (parallel_backend == "fork" && .Platform$OS.type == "unix")) {
+      # Serial and forked workers read their subset from memory: forked
+      # processes share the parent's memory, so nothing is copied up front.
+      run_in_memory <- function(u) {
+        .dss_run_unit(unit_info(u), function() bs[u$idx, ], plan, settings)
+      }
+      if (n_workers == 1L) {
+        res <- lapply(work_units, run_in_memory)
+      } else {
+        # Largest units first; smaller ones fill in as cores free up.
+        res <- parallel::mclapply(work_units, FUN = run_in_memory,
+                                  mc.cores = n_workers, mc.preschedule = FALSE)
+      }
     } else {
+      # PSOCK workers are separate R processes. Write each unit's subset to
+      # disk so every task reads only its own data, instead of sending the
+      # full BSseq object to every worker.
+      environment(plan$formula) <- globalenv()   # keep the formula small to send
+      msg("Writing ", length(work_units), " per-unit inputs to: ", units_dir)
+      tasks <- lapply(work_units, function(u) {
+        res_file <- file.path(results_dir, paste0(result_prefix, "_", u$label, ".rds"))
+        if (file.exists(res_file) &&
+            identical(tryCatch(readRDS(res_file)$status, error = function(e) NA), "ok")) {
+          # Finished in an earlier run; .dss_run_unit() skips it without data.
+          return(list(unit = unit_info(u), unit_file = NA_character_))
+        }
+        uf <- file.path(units_dir, paste0(result_prefix, "_", u$label, "_bs.rds"))
+        saveRDS(bs[u$idx, ], uf, compress = FALSE)
+        list(unit = unit_info(u), unit_file = uf)
+      })
+      unit_files <- vapply(tasks, `[[`, character(1), "unit_file")
+      on.exit(unlink(unit_files[!is.na(unit_files)]), add = TRUE)
+      
       cl <- parallel::makeCluster(n_workers)
       on.exit(parallel::stopCluster(cl), add = TRUE)
       # Fresh R sessions need the same libraries and S4 methods as the parent.
-      parallel::clusterCall(cl, function(paths) {
-        .libPaths(paths)
-        for (pkg in c("methylomeTools", "DSS", "bsseq", "GenomicRanges",
-                      "SummarizedExperiment")) {
-          loadNamespace(pkg)
-        }
-        NULL
-      }, .libPaths())
-      parallel::clusterExport(
-        cl,
-        varlist = c(
-          "bs", "meta2", "formula", "outcome_col", "outcome_type_final",
-          "ref", "contrast_structure", "multi_group_default", "coef", "term", "Contrast",
-          "smoothing", "smoothing.span", "results_dir", "logs_dir", "result_prefix",
-          "save_rds", "save_fit", "save_log_memory", "save_compression",
-          "gc_each_chr", "pin_blas_threads_n",
-          "run_one_unit", "build_test_plan", "build_factor_level_contrast",
-          "normalize_char_levels", "validate_contrast_structure",
-          "build_binary_from_levels", "get_memory_snapshot_mb",
-          "write_log_line", "safe_save_rds"
-        ),
-        envir = environment()
-      )
-      parallel::clusterEvalQ(cl, {
-        Sys.setenv(OMP_NUM_THREADS = "1", OPENBLAS_NUM_THREADS = "1", MKL_NUM_THREADS = "1")
-      })
-      res <- parallel::parLapplyLB(cl, work_units, run_fun)  # load-balanced PSOCK
+      parallel::clusterCall(cl, .dss_worker_init, .libPaths())
+      res <- parallel::parLapplyLB(cl, tasks, .dss_run_unit_file,
+                                   plan = plan, settings = settings)
     }
     
     # Worker failures and resumed units need not have identical summary fields.

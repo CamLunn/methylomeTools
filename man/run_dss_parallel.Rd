@@ -91,7 +91,9 @@ SLURM array job instead.}
 \item{n_workers}{Number of parallel workers for the live backend.}
 
 \item{parallel_backend}{\code{"psock"} (separate R processes, any platform) or
-\code{"fork"} (Unix only).}
+\code{"fork"} (Linux and macOS; workers share the parent's memory). With
+\code{"psock"}, each work unit is written to \verb{unit_inputs/} in \code{outdir} and
+each worker reads only its own unit; the files are removed afterwards.}
 
 \item{partition_mode}{\code{"block"} splits chromosomes into blocks of about
 \code{target_block_size} loci; \code{"chromosome"} fits whole chromosomes.

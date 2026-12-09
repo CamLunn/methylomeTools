@@ -103,8 +103,9 @@ does not speed up every step. The [BLAS guide](docs/BLAS.md) explains how to
 check and configure this.
 
 DSS runs in parallel processes, set with `n_workers` and `parallel_backend`.
-PSOCK workers may each hold a copy of the count data, so start with a small
-number of workers.
+On Linux and macOS, `parallel_backend = "fork"` is usually fastest, because
+workers share the parent's memory. With `"psock"`, each work unit is written to
+disk first and every worker reads only its own unit.
 
 For batch jobs, `submit_methyl_svs_slurm()` writes and submits an SVA job, and
 `run_dss_parallel(backend = "slurm")` writes a DSS array job. See the
