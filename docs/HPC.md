@@ -78,9 +78,14 @@ options(methylomeTools.module_init = "/path/to/modules/init/bash")
 ## DSS
 
 The live backend runs PSOCK workers by default; `parallel_backend = "fork"` is
-available on Unix. PSOCK workers may each hold a copy of the count data and use
-much more memory, so start with `n_workers = 1`, then try a small number on
-representative data.
+available on Linux and macOS and is usually the better choice there, because
+forked workers share the parent's memory.
+
+With PSOCK, each work unit's subset is written to `unit_inputs/` in the output
+folder before the run, and each worker reads only its own unit. This needs free
+disk space of roughly the size of the BSseq object; the files are deleted when
+the run finishes. Each worker's memory use is then about one unit's worth of
+data plus the model fit.
 
 `backend = "slurm"` writes a SLURM array job instead. Set `slurm_partition`,
 `slurm_module_load`, `rscript_path`, `slurm_mem` and `slurm_time` for your

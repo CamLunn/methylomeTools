@@ -1,5 +1,18 @@
 # Changes
 
+## 0.1.0.9006
+
+- `run_dss_parallel(parallel_backend = "psock")` no longer sends the full
+  BSseq object with every task. Each work unit is written to `unit_inputs/` in
+  the output folder, each worker reads only its own unit, and the files are
+  deleted afterwards. Before, the function sent to workers carried the whole
+  object, so a run with many blocks copied the full dataset once per block.
+  Results are unchanged.
+- The per-unit fitting code moved out of `run_dss_parallel()` into package-level
+  internal functions (`R/dss_workers.R`), used by the serial, fork and PSOCK
+  backends. The test plan is built once and shared by all units.
+- Removed an unused internal helper (`build_binary_from_levels`).
+
 ## 0.1.0.9005
 
 ### Fixes that can change results
