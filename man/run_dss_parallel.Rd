@@ -41,6 +41,7 @@ run_dss_parallel(
   slurm_cpus_per_task = 1,
   slurm_account = NULL,
   slurm_module_load = character(),
+  slurm_lib_paths = .libPaths(),
   rscript_path = "Rscript",
   slurm_subset_compress = "gzip",
   verbose = TRUE,
@@ -130,6 +131,12 @@ with identical inputs and settings.}
 \item{slurm_partition, slurm_time, slurm_mem, slurm_cpus_per_task, slurm_account}{SLURM settings for \code{backend = "slurm"}.}
 
 \item{slurm_module_load}{Shell lines or module names to load in each task.}
+
+\item{slurm_lib_paths}{Library folders the array and merge jobs should
+search, exported as \code{R_LIBS} after \code{slurm_module_load}. Defaults to the
+current \code{.libPaths()}, so the jobs find the same DSS and bsseq as the
+session that wrote them. R's own system library is left out. \code{NULL}
+exports nothing.}
 
 \item{rscript_path}{Path to \code{Rscript} on the compute nodes.}
 

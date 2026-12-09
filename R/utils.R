@@ -59,3 +59,22 @@
     invisible(NULL)
   }
 }
+
+# Shell lines that give a batch job the submitting session's library folders.
+# Rscript on a compute node starts with only R's own library and R_LIBS_USER,
+# so packages installed in a lab or project library are not found unless the
+# job is told where they are. R's system library is left out because the
+# job's R adds its own.
+.r_libs_export_lines <- function(lib_paths) {
+  if (is.null(lib_paths) || !length(lib_paths)) return(character(0))
+  if (!is.character(lib_paths) || anyNA(lib_paths))
+    stop("lib_paths must be a character vector of library folders, or NULL")
+  system_libs <- normalizePath(c(.Library, .Library.site), mustWork = FALSE)
+  lib_paths <- unique(normalizePath(lib_paths, mustWork = FALSE))
+  lib_paths <- lib_paths[!lib_paths %in% system_libs]
+  if (!length(lib_paths)) return(character(0))
+  if (any(grepl(":", lib_paths, fixed = TRUE)))
+    stop("Library folders cannot contain ':' (it separates entries in R_LIBS)")
+  c("# Library folders from the submitting R session.",
+    paste0("export R_LIBS=", shQuote(paste(lib_paths, collapse = ":"), type = "sh")))
+}

@@ -61,6 +61,12 @@ Use `submit_methyl_svs_slurm()`; `inst/examples/slurm_sva.R` shows a full call.
   asks for four BLAS threads. A thread count above the CPU request is rejected.
 - Set `r_module` only if your cluster loads R through environment modules.
   Otherwise `Rscript` must already be on the batch shell's `PATH`.
+- The job searches the same library folders as the session that submitted
+  it: `lib_paths` defaults to `.libPaths()` and is exported as `R_LIBS`. Set
+  `.libPaths()` before submitting, or pass `lib_paths` yourself.
+- If a package fails to load on the compute node because a system library is
+  missing (for example `libssl.so.1.1`, needed by rtracklayer, which bsseq
+  loads), load the module that provides it with `extra_modules`.
 - `openblas_so` is optional. Prefer the R and BLAS setup your cluster supports.
 - More CPUs do not guarantee more BLAS threads; see [BLAS.md](BLAS.md).
 - Thread settings changed by `blas_threads` are restored when the function
@@ -89,5 +95,7 @@ data plus the model fit.
 
 `backend = "slurm"` writes a SLURM array job instead. Set `slurm_partition`,
 `slurm_module_load`, `rscript_path`, `slurm_mem` and `slurm_time` for your
-cluster. The generated shell scripts assume paths and names without spaces or
+cluster. The array and merge jobs search the library folders in
+`slurm_lib_paths`, which defaults to `.libPaths()` of the session that wrote
+them. The generated shell scripts assume paths and names without spaces or
 shell special characters.

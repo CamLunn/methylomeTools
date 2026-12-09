@@ -88,21 +88,27 @@ test_that("SLURM array tasks test the same binary coefficient as a live run", {
   slurm <- run_dss_parallel(d$bs, d$meta, ~ group, outcome_col = "group",
     outcome_type = "binary", ref = "control", sample_id_col = "sample_id",
     partition_mode = "chromosome", backend = "slurm",
+    slurm_lib_paths = c(tempdir(), .libPaths()),
     outdir = tempfile("dss_slurm_"), result_prefix = "test", verbose = FALSE)
 
   # The plan names the real design column, not the raw outcome name.
   plan <- readRDS(slurm$plan_file)
   expect_identical(plan$test_plan[[1]]$coef, "groupcase")
 
-  # Run array task 1 with the arguments written into the sbatch script.
+  # Run array task 1 with the arguments and library folders written into
+  # the sbatch script.
   sb <- readLines(slurm$sbatch_script)
+  lib_line <- grep("^export R_LIBS=", sb, value = TRUE)
+  expect_length(lib_line, 1)
+  expect_length(grep("^export R_LIBS=", readLines(slurm$merge_sbatch)), 1)
+  r_libs <- sub("^export R_LIBS='(.*)'$", "\\1", lib_line)
   arg_lines <- grep("^  '.*=", sb, value = TRUE)
   args <- sub("^  '(.*)'( \\\\)?$", "\\1", arg_lines)
   args <- c(args, "task_id=1")
   rscript <- file.path(R.home("bin"), "Rscript")
   out <- system2(rscript, c(shQuote(slurm$worker_script), shQuote(args)),
                  stdout = TRUE, stderr = TRUE,
-                 env = paste0("R_LIBS=", paste(.libPaths(), collapse = ":")))
+                 env = paste0("R_LIBS=", r_libs))
   status <- attr(out, "status")
   expect_true(is.null(status) || status == 0, info = paste(out, collapse = "\n"))
 
