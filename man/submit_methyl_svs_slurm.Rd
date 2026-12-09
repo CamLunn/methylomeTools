@@ -11,6 +11,7 @@ submit_methyl_svs_slurm(
   outdir,
   ...,
   sva_lib = NULL,
+  lib_paths = .libPaths(),
   staging_dir = file.path(outdir, "slurm_staging"),
   job_name = "methyl_sva",
   cpus_per_task = 16L,
@@ -39,6 +40,12 @@ matrix to \code{outdir/prep.rds}.}
 
 \item{sva_lib}{\code{NULL} to load the installed methylomeTools on the compute
 node, or a path to an R file to \code{source()} instead.}
+
+\item{lib_paths}{Library folders the job should search, exported as
+\code{R_LIBS} after the modules are loaded. Defaults to the current
+\code{.libPaths()}, so the job finds the same methylomeTools and dependencies
+as the session that submitted it. R's own system library is left out.
+\code{NULL} exports nothing.}
 
 \item{staging_dir}{Folder for the saved inputs and generated scripts.}
 
@@ -86,6 +93,10 @@ Batch shells may not define the \code{module} command. The script
 sources the first readable init script listed in
 \code{getOption("methylomeTools.module_init")}, which defaults to common
 Environment Modules locations; set the option for other cluster layouts.
+
+\code{Rscript} on the compute node does not inherit \code{.libPaths()} from your
+session. Without \code{lib_paths}, a package installed in a lab or project
+library is only found if \code{R_LIBS_USER} points there.
 }
 \examples{
 set.seed(1)

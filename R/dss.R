@@ -71,6 +71,11 @@
 #' @param slurm_partition,slurm_time,slurm_mem,slurm_cpus_per_task,slurm_account
 #'   SLURM settings for `backend = "slurm"`.
 #' @param slurm_module_load Shell lines or module names to load in each task.
+#' @param slurm_lib_paths Library folders the array and merge jobs should
+#'   search, exported as `R_LIBS` after `slurm_module_load`. Defaults to the
+#'   current `.libPaths()`, so the jobs find the same DSS and bsseq as the
+#'   session that wrote them. R's own system library is left out. `NULL`
+#'   exports nothing.
 #' @param rscript_path Path to `Rscript` on the compute nodes.
 #' @param slurm_subset_compress Compression for the per-unit input files.
 #' @param verbose If `TRUE`, print progress messages.
@@ -157,6 +162,7 @@ run_dss_parallel <- function(
     slurm_cpus_per_task = 1,
     slurm_account = NULL,
     slurm_module_load = character(),
+    slurm_lib_paths = .libPaths(),
     rscript_path = "Rscript",
     slurm_subset_compress = "gzip",  # compression for per-block subset objects
     
@@ -1084,6 +1090,8 @@ run_dss_parallel <- function(
     if (!is.null(slurm_account) && nzchar(slurm_account)) {
       sbatch_lines <- c(sbatch_lines, paste0("#SBATCH --account=", slurm_account))
     }
+    # Exported after the modules, so an R module cannot reset it.
+    lib_lines <- .r_libs_export_lines(slurm_lib_paths)
     sbatch_lines <- c(
       sbatch_lines, "",
       "set -euo pipefail", "",
@@ -1093,6 +1101,7 @@ run_dss_parallel <- function(
       "export MKL_NUM_THREADS=1",
       "export VECLIB_MAXIMUM_THREADS=1", "",
       slurm_module_load, "",
+      lib_lines, "",
       "# Report peak memory with GNU time when it is installed.",
       "TIMER=''",
       "if [ -x /usr/bin/time ]; then TIMER='/usr/bin/time -v'; fi",
@@ -1129,6 +1138,7 @@ run_dss_parallel <- function(
       merge_sbatch_lines, "",
       "set -euo pipefail", "",
       slurm_module_load, "",
+      lib_lines, "",
       paste0(shQuote(rscript_path, type = "sh"), " ", shQuote(merge_script, type = "sh"), " \\"),
       sq("results_dir", results_dir),
       sq("merged_dir", outdir),

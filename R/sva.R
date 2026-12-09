@@ -605,6 +605,11 @@ run_sva_on_matrix <- function(
 #'   matrix to `outdir/prep.rds`.
 #' @param sva_lib `NULL` to load the installed methylomeTools on the compute
 #'   node, or a path to an R file to `source()` instead.
+#' @param lib_paths Library folders the job should search, exported as
+#'   `R_LIBS` after the modules are loaded. Defaults to the current
+#'   `.libPaths()`, so the job finds the same methylomeTools and dependencies
+#'   as the session that submitted it. R's own system library is left out.
+#'   `NULL` exports nothing.
 #' @param staging_dir Folder for the saved inputs and generated scripts.
 #' @param job_name SLURM job name.
 #' @param cpus_per_task CPUs requested for the job.
@@ -629,6 +634,10 @@ run_sva_on_matrix <- function(
 #'   `getOption("methylomeTools.module_init")`, which defaults to common
 #'   Environment Modules locations; set the option for other cluster layouts.
 #'
+#'   `Rscript` on the compute node does not inherit `.libPaths()` from your
+#'   session. Without `lib_paths`, a package installed in a lab or project
+#'   library is only found if `R_LIBS_USER` points there.
+#'
 #' @return Invisibly, a list with the job ID (or `NA`), the paths of the
 #'   result and prepared-matrix files, the generated scripts and inputs, and
 #'   the requested memory and CPUs.
@@ -649,6 +658,7 @@ submit_methyl_svs_slurm <- function(
     outdir,
     ...,                                   # passed straight to build_methyl_svs()
     sva_lib = NULL,
+    lib_paths = .libPaths(),
     staging_dir = file.path(outdir, "slurm_staging"),
     job_name = "methyl_sva",
     cpus_per_task = 16L,
@@ -719,6 +729,7 @@ submit_methyl_svs_slurm <- function(
     sbatch_path   = sbatch_path,
     driver_path   = driver_path,
     sva_lib       = sva_lib,
+    lib_paths     = lib_paths,
     inputs_path   = inputs_path,
     args_path     = args_path,
     outdir        = outdir,
@@ -819,7 +830,16 @@ Sys.setenv(OMP_NUM_THREADS = threads,
            OPENBLAS_NUM_THREADS = threads,
            MKL_NUM_THREADS = threads)
 
-if (identical(sva_lib, "-")) library(methylomeTools) else source(sva_lib)
+if (identical(sva_lib, "-")) {
+  if (!requireNamespace("methylomeTools", quietly = TRUE)) {
+    stop("methylomeTools is not installed in any library this job can see:\\n  ",
+         paste(.libPaths(), collapse = "\\n  "),
+         "\\nPass lib_paths = to submit_methyl_svs_slurm(), or set R_LIBS_USER.")
+  }
+  library(methylomeTools)
+} else {
+  source(sva_lib)
+}
 
 inp  <- readRDS(inputs_path)
 ## Replace the threads placeholder with the real allocation.
@@ -837,7 +857,7 @@ invisible(driver_path)
 }
 
 .sv_write_sbatch <- function(
-    sbatch_path, driver_path, sva_lib, inputs_path, args_path, outdir,
+    sbatch_path, driver_path, sva_lib, lib_paths, inputs_path, args_path, outdir,
     job_name, cpus_per_task, mem_gb, time, partition,
     r_module, extra_modules, openblas_so, blas_threads, account, email
 ) {
@@ -883,6 +903,12 @@ invisible(driver_path)
   }
   for (m in extra_modules) add("module load %s", shQuote(m))
   add("")
+  # After the modules, so an R module cannot reset it.
+  lib_lines <- .r_libs_export_lines(lib_paths)
+  if (length(lib_lines)) {
+    for (l in lib_lines) add("%s", l)
+    add("")
+  }
   thread_value <- if (is.null(blas_threads)) "$SLURM_CPUS_PER_TASK" else as.character(blas_threads)
   add("# Set threads before R starts; actual threading depends on the BLAS library.")
   add("export OMP_NUM_THREADS=%s", thread_value)

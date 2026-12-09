@@ -93,6 +93,38 @@ test_that("SLURM SVA honors an explicit BLAS thread request", {
                          logical(1))))
 })
 
+test_that("SLURM SVA job searches the submitting session's libraries", {
+  lib <- tempfile("lib_")
+  dir.create(lib)
+  out <- tempfile("sva_slurm_")
+  on.exit(unlink(c(out, lib), recursive = TRUE), add = TRUE)
+  x <- matrix(seq_len(120), 10,
+              dimnames = list(paste0("cg", 1:10), paste0("s", 1:12)))
+  meta <- data.frame(group = rep(0:1, each = 6), row.names = colnames(x))
+  mod <- model.matrix(~ group, meta)
+  mod0 <- model.matrix(~ 1, meta)
+  sbatch_of <- function(...) {
+    unlink(out, recursive = TRUE)
+    job <- submit_methyl_svs_slurm(x, mod, mod0, outdir = out,
+      r_module = "r/4.4.1", extra_modules = "openssl/1.1.1",
+      submit = FALSE, dry_run = TRUE, ...)
+    readLines(job$sbatch)
+  }
+
+  # R's own library is dropped; the job's R adds it.
+  sb <- sbatch_of(lib_paths = c(lib, .Library))
+  lib_line <- grep("^export R_LIBS=", sb)
+  expect_length(lib_line, 1)
+  expect_identical(sb[lib_line],
+    paste0("export R_LIBS=", shQuote(normalizePath(lib), type = "sh")))
+  # Set after the modules, before R starts.
+  expect_gt(lib_line, max(grep("^module load", sb)))
+  expect_lt(lib_line, grep("^Rscript", sb))
+
+  expect_false(any(grepl("R_LIBS", sbatch_of(lib_paths = NULL))))
+  expect_error(sbatch_of(lib_paths = "/a:b"), "cannot contain")
+})
+
 test_that("SVA functions leave the caller's seed and thread settings unchanged", {
   skip_if_not_installed("RhpcBLASctl")   # without it, blas_threads only warns
   set.seed(11)
