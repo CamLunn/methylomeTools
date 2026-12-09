@@ -1,5 +1,17 @@
 # Changes
 
+## 0.1.0.9007
+
+- `submit_methyl_svs_slurm()` and `run_dss_parallel(backend = "slurm")` now
+  pass the submitting session's library folders to the job, as `R_LIBS`, after
+  the modules are loaded. Before, `Rscript` on the compute node only searched
+  R's own library and `R_LIBS_USER`, so a methylomeTools or DSS installed in a
+  lab or project library failed with "there is no package called ...". New
+  arguments `lib_paths` and `slurm_lib_paths` default to `.libPaths()`; `NULL`
+  turns this off.
+- The SVA job now lists the library folders it searched when methylomeTools
+  cannot be found.
+
 ## 0.1.0.9006
 
 - `run_dss_parallel(parallel_backend = "psock")` no longer sends the full
