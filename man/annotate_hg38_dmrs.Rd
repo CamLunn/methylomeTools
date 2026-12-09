@@ -11,7 +11,8 @@ annotate_hg38_dmrs(
   end_col = "end_1based",
   dmr_id_col = NULL,
   include_intergenic_cpg = TRUE,
-  extra_annotations = NULL
+  extra_annotations = NULL,
+  annotations = getOption("methylomeTools.hg38_annotations")
 )
 }
 \arguments{
@@ -27,6 +28,11 @@ category.}
 
 \item{extra_annotations}{Optional \code{GRanges} of extra annotations (for
 example ENCODE cCREs), with optional \code{type} and \code{id} metadata columns.}
+
+\item{annotations}{Prebuilt annotations from \code{\link[=build_hg38_annotations]{build_hg38_annotations()}}: a
+path to the saved \code{.rds} file, or the \code{GRanges} itself. Defaults to
+\code{getOption("methylomeTools.hg38_annotations")}; when that is \code{NULL}, the
+annotations are built in this call, which needs internet access.}
 }
 \value{
 \code{dmr_df} with added annotation columns: overlapping annotation
@@ -38,7 +44,12 @@ distances to its body and TSS.
 Overlaps regions with annotatr's hg38 gene, CpG island and FANTOM5
 enhancer annotations (plus any custom ranges), and adds the nearest gene
 and distance to that gene's TSS from \code{TxDb.Hsapiens.UCSC.hg38.knownGene}.
-The first call may download annotation data.
+}
+\details{
+Building the annotations downloads data and takes several minutes. Build
+them once with \code{\link[=build_hg38_annotations]{build_hg38_annotations()}}, save them to a file, and pass
+that file as \code{annotations} (or set the \code{methylomeTools.hg38_annotations}
+option) so that later calls need no internet access.
 }
 \examples{
 \dontrun{
