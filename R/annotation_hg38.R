@@ -549,27 +549,44 @@ annotate_hg38_dmrs <- function(
   "hg38_genes_intronexonboundaries"
 )
 
+# The FANTOM5 permissive enhancer file (hg19) that annotatr uses, and two
+# mirrors of it, tried in this order.
+.fantom5_enhancer_urls <- paste0(c(
+  "https://fantom.gsc.riken.jp/5/datafiles/phase2.0/extra/Enhancers/",
+  "https://fantoms.gsc.riken.jp/5/datafiles/latest/extra/Enhancers/",
+  "https://dbarchive.biosciencedbc.jp/data/fantom5/datafiles/LATEST/extra/Enhancers/"
+), "human_permissive_enhancers_phase_1_and_2.bed.gz")
+
 #' Build the hg38 annotations used by annotate_hg38_dmrs()
 #'
 #' Builds annotatr's hg38 gene and CpG island annotations and the FANTOM5
-#' enhancers, and optionally saves them to a file. Run it once on a machine
-#' with internet access, then pass the file to [annotate_hg38_dmrs()] (argument
-#' `annotations`, or the `methylomeTools.hg38_annotations` option): later
-#' calls load it in seconds and need no downloads.
+#' enhancers, adds any extra annotations you supply, and optionally saves the
+#' result to a file. Run it once on a machine with internet access, then pass
+#' the file to [annotate_hg38_dmrs()] (argument `annotations`, or the
+#' `methylomeTools.hg38_annotations` option): later calls load it in seconds
+#' and need no downloads.
 #'
 #' @param file Optional `.rds` path to save the annotations to. Its folder must
 #'   exist.
-#' @param enhancer_bed The FANTOM5 permissive enhancer BED file (hg19), as a
-#'   URL or a local path. annotatr in Bioconductor 3.20 and earlier fetches it
-#'   over plain HTTP, which fails; this uses the HTTPS address. If the machine
-#'   can't reach it, download the file elsewhere and give its path.
+#' @param enhancer_bed Where to get the FANTOM5 permissive enhancer BED file
+#'   (hg19): URLs or local paths, tried in order until one works. The default
+#'   is the FANTOM5 server followed by two mirrors, all over HTTPS (annotatr in
+#'   Bioconductor 3.20 and earlier uses plain HTTP, which fails). `NULL` leaves
+#'   FANTOM5 enhancers out.
+#' @param extra_annotations Optional `GRanges` to save with the annotations,
+#'   for example ENCODE cCREs, with 1-based closed coordinates and metadata
+#'   columns `type` and `id`, and UCSC chromosome names (`chr1`). Ranges on
+#'   chromosomes annotatr does not use are dropped. Choose `type` values with care: [annotate_hg38_dmrs()] counts
+#'   any type containing "enhancer" towards `enhancer_overlap`, and treats
+#'   types starting with `hg38_genes_` or `hg38_cpg_` as annotatr's. A prefix
+#'   such as `encode_ccre_` keeps them separate.
 #' @param overwrite If `FALSE`, an existing `file` is an error.
 #'
 #' @details The enhancers are lifted from hg19 to hg38 with the UCSC chain in
 #'   AnnotationHub (`AH14150`), as annotatr does. Their `id`s
 #'   (`enhancer:1`, ...) number the lifted ranges in genome order. The build
-#'   date, annotatr version and enhancer source are stored in
-#'   `S4Vectors::metadata()` of the result.
+#'   date, annotatr version, the enhancer source used and the number of ranges
+#'   of each extra type are stored in `S4Vectors::metadata()` of the result.
 #'
 #' @return Invisibly, a `GRanges` with metadata columns `id`, `tx_id`,
 #'   `gene_id`, `symbol` and `type`.
@@ -581,8 +598,8 @@ annotate_hg38_dmrs <- function(
 #' }
 build_hg38_annotations <- function(
     file = NULL,
-    enhancer_bed = paste0("https://fantom.gsc.riken.jp/5/datafiles/phase2.0/",
-                          "extra/Enhancers/human_permissive_enhancers_phase_1_and_2.bed.gz"),
+    enhancer_bed = .fantom5_enhancer_urls,
+    extra_annotations = NULL,
     overwrite = FALSE
 ) {
   .require_optional(c("annotatr", "AnnotationHub", "rtracklayer",
@@ -594,32 +611,42 @@ build_hg38_annotations <- function(
     if (!dir.exists(dirname(file)))
       stop("Folder does not exist: ", dirname(file))
   }
+  if (!is.null(extra_annotations)) .check_extra_annotations(extra_annotations)
 
   message("Building annotatr hg38 gene and CpG island annotations...")
   base <- annotatr::build_annotations(genome = "hg38",
                                       annotations = .hg38_annotatr_codes)
+  parts <- list(base)
 
-  message("Building FANTOM5 enhancers...")
-  enh <- .build_hg38_fantom_enhancers(enhancer_bed)
+  enhancer_source <- NA_character_
+  n_enhancers <- 0L
+  if (!is.null(enhancer_bed)) {
+    message("Building FANTOM5 enhancers...")
+    bed <- .fetch_enhancer_bed(enhancer_bed)
+    if (bed$temp) on.exit(unlink(bed$path), add = TRUE)
+    enh <- .align_annotations(.lift_fantom_enhancers(bed$path), base)
+    enhancer_source <- bed$source
+    n_enhancers <- length(enh)
+    parts <- c(parts, list(enh))
+  } else {
+    message("Leaving out FANTOM5 enhancers (enhancer_bed = NULL).")
+  }
 
-  # Same chromosomes, lengths and metadata columns as the annotatr ranges,
-  # so the two combine.
-  keep <- as.character(GenomicRanges::seqnames(enh)) %in% GenomeInfoDb::seqlevels(base)
-  enh <- enh[keep]
-  GenomeInfoDb::seqlevels(enh) <- GenomeInfoDb::seqlevels(base)
-  GenomeInfoDb::seqinfo(enh) <- GenomeInfoDb::seqinfo(base)
-  cols <- names(S4Vectors::mcols(base))
-  for (cl in setdiff(cols, names(S4Vectors::mcols(enh))))
-    S4Vectors::mcols(enh)[[cl]] <- NA_character_
-  S4Vectors::mcols(enh) <- S4Vectors::mcols(enh)[, cols, drop = FALSE]
+  extra_types <- integer(0)
+  if (!is.null(extra_annotations)) {
+    extra <- .align_annotations(extra_annotations, base)
+    extra_types <- c(table(S4Vectors::mcols(extra)$type))
+    parts <- c(parts, list(extra))
+  }
 
-  annots <- c(base, enh)
+  annots <- do.call(c, unname(parts))
   S4Vectors::metadata(annots) <- list(
     built = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"),
     annotatr_version = as.character(utils::packageVersion("annotatr")),
     annotatr_codes = .hg38_annotatr_codes,
-    enhancer_bed = enhancer_bed,
-    n_enhancers = length(enh)
+    enhancer_source = enhancer_source,
+    n_enhancers = n_enhancers,
+    extra_types = extra_types
   )
 
   if (!is.null(file)) {
@@ -629,35 +656,78 @@ build_hg38_annotations <- function(
   invisible(annots)
 }
 
-# FANTOM5 permissive enhancers (hg19 BED), lifted to hg38 as annotatr does.
-.build_hg38_fantom_enhancers <- function(enhancer_bed) {
-  stopifnot(is.character(enhancer_bed), length(enhancer_bed) == 1L)
-  path <- enhancer_bed
-  if (grepl("^(https?|ftp)://", enhancer_bed)) {
-    path <- tempfile(fileext = ".bed.gz")
-    on.exit(unlink(path), add = TRUE)
-    ok <- tryCatch({
-      utils::download.file(enhancer_bed, path, mode = "wb", quiet = TRUE)
-      TRUE
-    }, error = function(e) FALSE, warning = function(w) FALSE)
-    if (!ok || !file.exists(path) || file.size(path) == 0)
-      stop("Could not download ", enhancer_bed, ". On a machine with internet ",
-           "access, download it with:\n  curl -fLO ", enhancer_bed,
-           "\nthen pass the file's path as enhancer_bed.", call. = FALSE)
-  } else if (!file.exists(path)) {
-    stop("enhancer_bed file not found: ", path, call. = FALSE)
+# Path to the FANTOM5 enhancer BED: the first source that works. URLs are
+# downloaded to a temporary file (temp = TRUE).
+.fetch_enhancer_bed <- function(sources) {
+  if (!is.character(sources) || !length(sources) || anyNA(sources))
+    stop("enhancer_bed must be URLs or file paths, or NULL", call. = FALSE)
+  for (src in sources) {
+    if (grepl("^(https?|ftp)://", src)) {
+      path <- tempfile(fileext = ".bed.gz")
+      ok <- tryCatch({
+        utils::download.file(src, path, mode = "wb", quiet = TRUE)
+        TRUE
+      }, error = function(e) FALSE, warning = function(w) FALSE)
+      if (ok && file.exists(path) && file.size(path) > 0)
+        return(list(path = path, source = src, temp = TRUE))
+      unlink(path)
+      message("Could not download ", src)
+    } else if (file.exists(src) && file.size(src) > 0) {
+      return(list(path = src, source = normalizePath(src), temp = FALSE))
+    } else {
+      message("File not found: ", src)
+    }
   }
+  stop("No FANTOM5 enhancer source worked. Download ",
+       "human_permissive_enhancers_phase_1_and_2.bed.gz on a machine with ",
+       "internet access and pass its path as enhancer_bed, or use ",
+       "enhancer_bed = NULL to leave the enhancers out.", call. = FALSE)
+}
 
+# FANTOM5 permissive enhancers (hg19 BED), lifted to hg38 as annotatr does.
+.lift_fantom_enhancers <- function(path) {
   hg19 <- rtracklayer::import.bed(path)
   chain <- AnnotationHub::AnnotationHub()[["AH14150"]]   # UCSC hg19ToHg38
   enh <- sort(unlist(rtracklayer::liftOver(hg19, chain)))
   enh <- GenomicRanges::granges(enh)
   S4Vectors::mcols(enh)$id <- paste0("enhancer:", seq_along(enh))
-  S4Vectors::mcols(enh)$tx_id <- NA_character_
-  S4Vectors::mcols(enh)$gene_id <- NA_character_
-  S4Vectors::mcols(enh)$symbol <- NA_character_
   S4Vectors::mcols(enh)$type <- "hg38_enhancers_fantom"
   enh
+}
+
+.check_extra_annotations <- function(x) {
+  if (!inherits(x, "GRanges"))
+    stop("extra_annotations must be a GRanges", call. = FALSE)
+  missing <- setdiff(c("type", "id"), names(S4Vectors::mcols(x)))
+  if (length(missing))
+    stop("extra_annotations lack metadata columns: ",
+         paste(missing, collapse = ", "), call. = FALSE)
+  if (anyNA(S4Vectors::mcols(x)$type))
+    stop("extra_annotations has missing type values", call. = FALSE)
+  invisible(TRUE)
+}
+
+# Give ranges the chromosomes, lengths and metadata columns of the annotatr
+# ranges, so they combine with c(). Ranges on other chromosomes are dropped.
+.align_annotations <- function(gr, base) {
+  gr <- GenomicRanges::granges(gr, use.mcols = TRUE)
+  keep <- as.character(GenomicRanges::seqnames(gr)) %in% GenomeInfoDb::seqlevels(base)
+  if (length(gr) && !any(keep))
+    stop("None of the ranges are on the annotatr chromosomes; use UCSC names ",
+         "such as chr1", call. = FALSE)
+  if (!all(keep))
+    message("Dropping ", sum(!keep), " of ", length(gr),
+            " ranges on chromosomes not in the annotatr annotations")
+  gr <- gr[keep]
+  GenomeInfoDb::seqlevels(gr) <- GenomeInfoDb::seqlevels(base)
+  GenomeInfoDb::seqinfo(gr) <- GenomeInfoDb::seqinfo(base)
+  cols <- names(S4Vectors::mcols(base))
+  for (cl in setdiff(cols, names(S4Vectors::mcols(gr))))
+    S4Vectors::mcols(gr)[[cl]] <- NA_character_
+  for (cl in intersect(c("id", "type"), cols))
+    S4Vectors::mcols(gr)[[cl]] <- as.character(S4Vectors::mcols(gr)[[cl]])
+  S4Vectors::mcols(gr) <- S4Vectors::mcols(gr)[, cols, drop = FALSE]
+  gr
 }
 
 # Annotations for annotate_hg38_dmrs(): a saved file, a GRanges, or NULL to

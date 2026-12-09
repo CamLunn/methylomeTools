@@ -10,8 +10,14 @@
   takes seconds instead of rebuilding everything on every call.
 - FANTOM5 enhancers are now downloaded over HTTPS. annotatr in Bioconductor
   3.20 and earlier fetches them over plain HTTP, which now fails with "cannot
-  open the connection". They are lifted from hg19 to hg38 with the same
-  AnnotationHub chain as annotatr (`AH14150`). Enhancer IDs (`enhancer:1`, ...)
+  open the connection". `build_hg38_annotations()` tries the FANTOM5 server,
+  then two mirrors (RIKEN and the DBCLS archive), or a local file given as
+  `enhancer_bed`; `enhancer_bed = NULL` leaves the enhancers out. They are
+  lifted from hg19 to hg38 with the same AnnotationHub chain as annotatr
+  (`AH14150`).
+- `build_hg38_annotations(extra_annotations = )` saves extra ranges, such as
+  ENCODE cCREs, in the same file, so `annotate_hg38_dmrs()` reports them
+  without passing them on every call. Enhancer IDs (`enhancer:1`, ...)
   number the lifted ranges in genome order, so they may differ from earlier
   runs; the ranges are the same.
 

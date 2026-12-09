@@ -54,3 +54,57 @@ test_that("annotate_hg38_dmrs rejects missing or incomplete annotations", {
   expect_error(annotate_hg38_dmrs(dmrs, annotations = bad), "symbol")
   expect_error(annotate_hg38_dmrs(dmrs, annotations = data.frame()), "GRanges")
 })
+
+test_that("the FANTOM5 enhancer file comes from the first source that works", {
+  bed <- tempfile(fileext = ".bed.gz")
+  on.exit(unlink(bed), add = TRUE)
+  writeLines("chr1\t100\t200", gzfile(bed))
+
+  expect_message(got <- .fetch_enhancer_bed(c(tempfile(), bed)), "File not found")
+  expect_identical(got$path, bed)
+  expect_identical(got$source, normalizePath(bed))
+  expect_false(got$temp)
+
+  expect_error(suppressMessages(.fetch_enhancer_bed(tempfile())),
+               "No FANTOM5 enhancer source worked")
+  expect_error(.fetch_enhancer_bed(character(0)), "URLs or file paths")
+})
+
+test_that("extra annotations take the annotatr chromosomes and columns", {
+  base <- annotation_test_ranges()
+  GenomeInfoDb::seqlevels(base) <- c("chr1", "chr7")
+  GenomeInfoDb::seqlengths(base) <- c(248956422L, 159345973L)
+
+  extra <- GenomicRanges::GRanges(
+    c("chr7", "chrUn_KI270302v1"), IRanges::IRanges(c(500, 600), width = 10),
+    type = factor(c("encode_ccre_dELS", "encode_ccre_PLS")),
+    id = c("EH38E1", "EH38E2"), score = 1:2
+  )
+  expect_message(got <- .align_annotations(extra, base), "Dropping 1 of 2")
+  expect_length(got, 1)
+  expect_identical(names(S4Vectors::mcols(got)), names(S4Vectors::mcols(base)))
+  expect_identical(got$type, "encode_ccre_dELS")
+  expect_identical(got$symbol, NA_character_)
+  expect_identical(GenomeInfoDb::seqinfo(got), GenomeInfoDb::seqinfo(base))
+  expect_length(c(base, got), 3)
+
+  ensembl_style <- GenomicRanges::GRanges("7", IRanges::IRanges(500, width = 10),
+                                          type = "x", id = "y")
+  expect_error(.align_annotations(ensembl_style, base), "UCSC names")
+})
+
+test_that("build_hg38_annotations checks its arguments before building", {
+  for (p in c("annotatr", "AnnotationHub", "rtracklayer",
+              "TxDb.Hsapiens.UCSC.hg38.knownGene", "org.Hs.eg.db"))
+    skip_if_not_installed(p)
+  f <- tempfile(fileext = ".rds")
+  on.exit(unlink(f), add = TRUE)
+  saveRDS(1, f)
+  expect_error(build_hg38_annotations(f), "File exists")
+  expect_error(build_hg38_annotations(file.path(tempfile(), "a.rds")),
+               "Folder does not exist")
+
+  no_id <- GenomicRanges::GRanges("chr1", IRanges::IRanges(1, 10), type = "x")
+  expect_error(build_hg38_annotations(extra_annotations = no_id), "id")
+  expect_error(build_hg38_annotations(extra_annotations = data.frame()), "GRanges")
+})
