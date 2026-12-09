@@ -1,5 +1,20 @@
 # Changes
 
+## 0.1.0.9008
+
+- New `build_hg38_annotations()` builds the annotations that
+  `annotate_hg38_dmrs()` uses and can save them to a file.
+  `annotate_hg38_dmrs()` has a new `annotations` argument, defaulting to
+  `getOption("methylomeTools.hg38_annotations")`, that takes the saved file or
+  the `GRanges`. With a saved file, annotating needs no internet access and
+  takes seconds instead of rebuilding everything on every call.
+- FANTOM5 enhancers are now downloaded over HTTPS. annotatr in Bioconductor
+  3.20 and earlier fetches them over plain HTTP, which now fails with "cannot
+  open the connection". They are lifted from hg19 to hg38 with the same
+  AnnotationHub chain as annotatr (`AH14150`). Enhancer IDs (`enhancer:1`, ...)
+  number the lifted ranges in genome order, so they may differ from earlier
+  runs; the ranges are the same.
+
 ## 0.1.0.9007
 
 - `submit_methyl_svs_slurm()` and `run_dss_parallel(backend = "slurm")` now

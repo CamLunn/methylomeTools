@@ -12,3 +12,4 @@ renv/staging/
 *.bak
 *.zip
 *.Rout
+Rplots.pdf

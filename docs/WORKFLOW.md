@@ -131,3 +131,13 @@ About the plots:
 
 `annotate_hg38_dmrs()` works for human hg38 only. Other assemblies need their
 own annotation resources.
+
+Building the annotations downloads data and takes several minutes, and compute
+nodes often have no internet access. Build them once on a machine that does,
+save them, and point the package at the file:
+
+```r
+build_hg38_annotations("/shared/annotations/hg38_annotations.rds")
+options(methylomeTools.hg38_annotations = "/shared/annotations/hg38_annotations.rds")
+annotate_hg38_dmrs(dmrs)   # loads the file; no downloads
+```
