@@ -35,6 +35,8 @@ plot_dmr_browser(
   gene_feature_col = "feature",
   gene_strand_col = "strand",
   canonical_transcript_id_col = "canonical_transcript_id",
+  canonical_flag_col = "is_canonical_transcript",
+  gene_id_fallback_col = "ensembl_gene_id",
   region = NULL,
   padding = 500,
   phenotype_type = c("auto", "categorical", "continuous"),
@@ -81,9 +83,11 @@ plot_dmr_browser(
 
 \item{phenotype_col}{Metadata column used for colour.}
 
-\item{regulatory_df, cpg_islands_df, gene_features_df}{Optional paths to RDS
-files holding annotation data frames in the same genome build and
-chromosome style.}
+\item{regulatory_df, cpg_islands_df, gene_features_df}{Optional annotation
+tables in the same genome build and chromosome style as the methylation
+data: data frames, or paths to RDS files holding them. When plotting
+several DMRs, read the files once and pass the data frames, so they are
+not read again for every plot.}
 
 \item{dmr_id_col, sample_col, chr_col, pos_col, beta_col, coverage_col}{Column
 names in \code{dmr_df} and \code{methylation_long}.}
@@ -94,10 +98,24 @@ names in \code{dmr_df} and \code{methylation_long}.}
 the CpG island annotation.}
 
 \item{gene_chr_col, gene_start_col, gene_end_col, gene_name_col, gene_id_col, transcript_id_col, gene_feature_col, gene_strand_col}{Column names in the gene feature annotation. Feature values containing
-"exon", "intron" or "tss" are drawn as such.}
+"exon", "intron" or "tss" are drawn as such.
+
+One transcript is drawn per gene. For a gene with several transcripts in
+the window, that is its canonical transcript if it is in the window;
+otherwise the transcript flagged in \code{canonical_flag_col}, then the longest
+(over its full length). A message lists the genes for which a fallback
+was used.}
 
 \item{canonical_transcript_id_col}{Column naming each gene's canonical
-transcript. Required when a gene has several transcripts in the window.}
+transcript, matched with or without an Ensembl version suffix.}
+
+\item{canonical_flag_col}{Optional logical column marking canonical
+transcript rows, used when a gene's canonical transcript is missing or not
+in the window. \code{NULL} or an absent column skips it.}
+
+\item{gene_id_fallback_col}{Optional column used as the gene ID where
+\code{gene_id_col} is missing (for example Ensembl IDs for genes without an
+Entrez ID). Then the gene name, then the transcript ID, are used.}
 
 \item{region}{Optional numeric vector \code{c(start, end)} for the plotting
 window. If \code{NULL}, the DMR plus \code{padding} on each side is shown.}
