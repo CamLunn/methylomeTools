@@ -40,7 +40,7 @@ help(package = "methylomeTools")
 | DSS | `run_dss_parallel()` | `BSseq` read counts and sample metadata |
 | Site plots | `plot_dss_manhattan()`, `plot_top_dml_betas_scatter()`, `plot_top_dml_betas_boxplot()` | DSS results; CpG plots also need the `BSseq` object and metadata |
 | Region calling | `run_combp_on_dss()` | Positions and site-level P values |
-| Region plots | `make_dmr_site_table()`, `make_dmr_methylation_long()`, `plot_dmr_browser()` | Region coordinates, `BSseq` object and metadata |
+| Region plots | `make_dmr_site_table()`, `make_dmr_methylation_long()`, `plot_dmr_browser()`, `plot_dmr_stacked_counts()` | Region coordinates, `BSseq` object and metadata; annotated regions for the counts |
 | Annotation | `annotate_hg38_dmrs()`, CpG database helpers | hg38 regions, or a CpG metadata SQLite database |
 
 Conventions:
@@ -134,9 +134,9 @@ source(system.file("examples", "quickstart.R", package = "methylomeTools"))
   the DSS model.
 - `run_combp_on_dss()` needs the ENmix package.
 - Generated SLURM scripts depend on your cluster's configuration.
-- Annotation supports human hg38 only. Optional DMR browser tracks need RDS
-  annotation tables, and the CpG database helpers need a database with the
-  expected schema.
+- Annotation supports human hg38 only. Optional DMR browser tracks need
+  annotation tables (data frames or RDS files), and the CpG database helpers
+  need a database with the expected schema.
 
 ## Citation and license
 

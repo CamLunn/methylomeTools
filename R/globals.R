@@ -18,5 +18,7 @@ utils::globalVariables(c(
   "overlapping_genes", "overlaps_nearest_gene_body", "p", "pos",
   "position_relative_to_gene", "promoter_overlap", "regulatory_annotations", "signed_distance_to_tss_bp",
   "site_index", "start", "start_1based", "transcript_id",
-  "width_bp"
+  "width_bp",
+  # plot_dmr_stacked_counts()
+  ".location", ".stack"
 ))
