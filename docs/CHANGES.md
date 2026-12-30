@@ -1,5 +1,21 @@
 # Changes
 
+## 0.1.0.9009
+
+- `plot_dmr_browser()` no longer stops on gaps in the gene annotation. For a
+  gene with several transcripts in the window it draws the canonical
+  transcript if that is in the window, otherwise the transcript flagged in the
+  new `canonical_flag_col` (default `is_canonical_transcript`), otherwise the
+  longest, and says which genes needed a fallback. Before, it stopped when a
+  gene had no canonical transcript, more than one, or one outside the window.
+  Rows without a gene ID use the new `gene_id_fallback_col` (default
+  `ensembl_gene_id`), then the gene name, then the transcript ID, instead of
+  being grouped together as one gene.
+- `plot_dmr_browser()` takes the annotation tracks as data frames as well as
+  RDS paths, so a table read once can be reused across plots.
+- New `plot_dmr_stacked_counts()`: horizontal stacked bars of region counts per
+  annotation category, with a total and chosen-category label on each bar.
+
 ## 0.1.0.9008
 
 - New `build_hg38_annotations()` builds the annotations that

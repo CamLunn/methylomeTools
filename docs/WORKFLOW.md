@@ -124,8 +124,24 @@ About the plots:
 - All plots show observed beta values. They are not adjusted for the model's
   covariates, even when the statistics are.
 - DMR browser curves are descriptive only.
-- Optional browser tracks need RDS annotation tables in the same genome build,
-  chromosome naming style and coordinate convention as your data.
+- Optional browser tracks need annotation tables in the same genome build,
+  chromosome naming style and coordinate convention as your data. Pass them
+  as data frames, or as paths to RDS files. When plotting many DMRs, read the
+  files once and pass the data frames.
+- The gene track draws one transcript per gene: the canonical transcript if
+  it is in the window, otherwise the flagged canonical or the longest. A
+  message names the genes where a fallback was used. Genes without an ID use
+  `gene_id_fallback_col` (by default `ensembl_gene_id`).
+- `plot_dmr_stacked_counts()` counts regions per annotation category, stacked
+  by a second category such as direction. For example, with the output of
+  `annotate_hg38_dmrs()` and a `direction` column added to it:
+
+  ```r
+  plot_dmr_stacked_counts(annotated, "cpg_context", "direction",
+    stack_levels = c("Hypo", "Hyper"),
+    stack_labels = c(Hypo = "Hypomethylated", Hyper = "Hypermethylated"),
+    label_stack = "Hypo")
+  ```
 - The browser can only show CpGs that were extracted, so choose `padding` in
   `plot_dmr_browser()` and `flank_radius_bp` together.
 

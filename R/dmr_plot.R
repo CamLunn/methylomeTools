@@ -11,9 +11,11 @@
 #'   `make_dmr_methylation_long()$methylation_long`.
 #' @param dmr_id The DMR to plot.
 #' @param phenotype_col Metadata column used for colour.
-#' @param regulatory_df,cpg_islands_df,gene_features_df Optional paths to RDS
-#'   files holding annotation data frames in the same genome build and
-#'   chromosome style.
+#' @param regulatory_df,cpg_islands_df,gene_features_df Optional annotation
+#'   tables in the same genome build and chromosome style as the methylation
+#'   data: data frames, or paths to RDS files holding them. When plotting
+#'   several DMRs, read the files once and pass the data frames, so they are
+#'   not read again for every plot.
 #' @param dmr_id_col,sample_col,chr_col,pos_col,beta_col,coverage_col Column
 #'   names in `dmr_df` and `methylation_long`.
 #' @param regulatory_chr_col,regulatory_start_col,regulatory_end_col,regulatory_type_col
@@ -23,8 +25,20 @@
 #' @param gene_chr_col,gene_start_col,gene_end_col,gene_name_col,gene_id_col,transcript_id_col,gene_feature_col,gene_strand_col
 #'   Column names in the gene feature annotation. Feature values containing
 #'   "exon", "intron" or "tss" are drawn as such.
+#'
+#'   One transcript is drawn per gene. For a gene with several transcripts in
+#'   the window, that is its canonical transcript if it is in the window;
+#'   otherwise the transcript flagged in `canonical_flag_col`, then the longest
+#'   (over its full length). A message lists the genes for which a fallback
+#'   was used.
 #' @param canonical_transcript_id_col Column naming each gene's canonical
-#'   transcript. Required when a gene has several transcripts in the window.
+#'   transcript, matched with or without an Ensembl version suffix.
+#' @param canonical_flag_col Optional logical column marking canonical
+#'   transcript rows, used when a gene's canonical transcript is missing or not
+#'   in the window. `NULL` or an absent column skips it.
+#' @param gene_id_fallback_col Optional column used as the gene ID where
+#'   `gene_id_col` is missing (for example Ensembl IDs for genes without an
+#'   Entrez ID). Then the gene name, then the transcript ID, are used.
 #' @param region Optional numeric vector `c(start, end)` for the plotting
 #'   window. If `NULL`, the DMR plus `padding` on each side is shown.
 #' @param padding Base pairs added on each side of the DMR.
@@ -119,6 +133,8 @@ plot_dmr_browser <- function(
     gene_feature_col = "feature",
     gene_strand_col = "strand",
     canonical_transcript_id_col = "canonical_transcript_id",
+    canonical_flag_col = "is_canonical_transcript",
+    gene_id_fallback_col = "ensembl_gene_id",
     
     # Window
     region = NULL,
@@ -247,10 +263,14 @@ plot_dmr_browser <- function(
       return(NULL)
     }
     
+    if (is.data.frame(x)) {
+      return(as.data.frame(x))
+    }
+
     if (!is.character(x) || length(x) != 1L || is.na(x)) {
       stop(
         "`", argument_name,
-        "` must be NULL or a single path to an RDS file."
+        "` must be NULL, a data frame, or a single path to an RDS file."
       )
     }
     
@@ -1259,6 +1279,8 @@ plot_dmr_browser <- function(
     
     has_gene_name <- gene_name_col %in% names(gene_features_data)
     has_gene_id <- gene_id_col %in% names(gene_features_data)
+    has_gene_id_fallback <- !is.null(gene_id_fallback_col) &&
+      gene_id_fallback_col %in% names(gene_features_data)
     has_strand <- gene_strand_col %in% names(gene_features_data)
     
     genes_region <- gene_features_data |>
@@ -1276,20 +1298,33 @@ plot_dmr_browser <- function(
         .plot_feature = tolower(
           as.character(.data[[gene_feature_col]])
         ),
-        .plot_gene_name = if (has_gene_name) {
-          as.character(.data[[gene_name_col]])
-        } else if (has_gene_id) {
-          as.character(.data[[gene_id_col]])
-        } else {
-          "Gene"
-        },
-        .plot_gene_id = if (has_gene_id) {
-          as.character(.data[[gene_id_col]])
-        } else {
-          .data$.plot_gene_name
-        },
         .plot_transcript_id = as.character(
           .data[[transcript_id_col]]
+        ),
+        .plot_gene_name_raw = if (has_gene_name) {
+          dplyr::na_if(trimws(as.character(.data[[gene_name_col]])), "")
+        } else {
+          NA_character_
+        },
+        # Missing gene IDs (for example genes without an Entrez ID) fall back
+        # to gene_id_fallback_col, then the gene name, then the transcript.
+        .plot_gene_id = dplyr::coalesce(
+          if (has_gene_id) {
+            dplyr::na_if(trimws(as.character(.data[[gene_id_col]])), "")
+          } else {
+            rep(NA_character_, dplyr::n())
+          },
+          if (has_gene_id_fallback) {
+            dplyr::na_if(trimws(as.character(.data[[gene_id_fallback_col]])), "")
+          } else {
+            rep(NA_character_, dplyr::n())
+          },
+          .data$.plot_gene_name_raw,
+          .data$.plot_transcript_id
+        ),
+        .plot_gene_name = dplyr::coalesce(
+          .data$.plot_gene_name_raw,
+          .data$.plot_gene_id
         ),
         .plot_strand = if (has_strand) {
           as.character(.data[[gene_strand_col]])
@@ -1304,7 +1339,7 @@ plot_dmr_browser <- function(
       )
     
     # ----------------------------------------------------------
-    # Select one canonical transcript per gene
+    # Select one transcript per gene
     # ----------------------------------------------------------
     
     if (nrow(genes_region) > 0L) {
@@ -1325,148 +1360,130 @@ plot_dmr_browser <- function(
           by = ".plot_gene_id"
         )
       
-      genes_with_multiple_transcripts <- genes_region |>
-        dplyr::filter(.data$n_transcripts > 1L) |>
-        dplyr::distinct(.data$.plot_gene_id) |>
-        dplyr::pull(.data$.plot_gene_id)
+      multi_transcript_genes <- transcript_counts$.plot_gene_id[
+        transcript_counts$n_transcripts > 1L
+      ]
       
-      if (
-        length(genes_with_multiple_transcripts) > 0L &&
-        !canonical_transcript_id_col %in% names(genes_region)
-      ) {
-        stop(
-          "Multiple transcripts occur for one or more genes in the ",
-          "plotting window, but canonical transcript column `",
-          canonical_transcript_id_col,
-          "` is absent from `gene_features_df`."
-        )
-      }
-      
-      if (
-        canonical_transcript_id_col %in%
-        names(genes_region)
-      ) {
+      if (length(multi_transcript_genes) > 0L) {
         
-        # Remove Ensembl version suffixes so, for example,
-        # ENST00000274368 and ENST00000274368.9 match.
-        genes_region <- genes_region |>
+        strip_version <- function(x) sub("\\.[0-9]+$", "", x)
+        has_canonical_id <- canonical_transcript_id_col %in%
+          names(genes_region)
+        has_canonical_flag <- !is.null(canonical_flag_col) &&
+          canonical_flag_col %in% names(genes_region)
+        
+        multi_rows <- genes_region |>
+          dplyr::filter(
+            .data$.plot_gene_id %in% .env$multi_transcript_genes
+          )
+
+        # Transcripts of these genes that are in the window
+        window_transcripts <- multi_rows |>
+          dplyr::distinct(
+            .data$.plot_gene_id,
+            .data$.plot_transcript_id
+          ) |>
           dplyr::mutate(
-            .plot_transcript_id_base = sub(
-              "\\.[0-9]+$",
-              "",
+            .transcript_base = strip_version(.data$.plot_transcript_id)
+          )
+        
+        # 1. The canonical transcript named in the table, if in the window.
+        #    The ID may be given on only some of a gene's rows.
+        if (has_canonical_id) {
+          named <- multi_rows |>
+            dplyr::transmute(
+              .plot_gene_id = .data$.plot_gene_id,
+              .named_base = strip_version(dplyr::na_if(
+                trimws(as.character(.data[[canonical_transcript_id_col]])),
+                ""
+              ))
+            ) |>
+            dplyr::filter(!is.na(.data$.named_base)) |>
+            dplyr::distinct()
+          window_transcripts$.is_named <- paste(
+            window_transcripts$.plot_gene_id,
+            window_transcripts$.transcript_base
+          ) %in% paste(named$.plot_gene_id, named$.named_base)
+        } else {
+          window_transcripts$.is_named <- FALSE
+        }
+        
+        # 2. The transcript flagged as canonical
+        if (has_canonical_flag) {
+          flags <- multi_rows |>
+            dplyr::group_by(
+              .data$.plot_gene_id,
               .data$.plot_transcript_id
-            ),
-            .canonical_id_row = as.character(
-              .data[[canonical_transcript_id_col]]
-            ),
-            .canonical_id_row = dplyr::na_if(
-              trimws(.data$.canonical_id_row),
-              ""
-            ),
-            .canonical_id_base_row = sub(
-              "\\.[0-9]+$",
-              "",
-              .data$.canonical_id_row
+            ) |>
+            dplyr::summarise(
+              .is_flagged = any(.data[[canonical_flag_col]] %in% TRUE),
+              .groups = "drop"
             )
-          )
-        
-        # canonical_transcript_id may be present only on the canonical
-        # transcript's rows. Resolve it once per gene, then propagate it
-        # to every row belonging to that gene.
-        canonical_by_gene <- genes_region |>
-          dplyr::filter(
-            !is.na(.data$.canonical_id_base_row)
-          ) |>
-          dplyr::distinct(
-            .data$.plot_gene_id,
-            .data$.canonical_id_base_row
-          ) |>
-          dplyr::group_by(.data$.plot_gene_id) |>
-          dplyr::summarise(
-            .n_canonical_ids =
-              dplyr::n_distinct(.data$.canonical_id_base_row),
-            .resolved_canonical_id_base =
-              dplyr::first(.data$.canonical_id_base_row),
-            .groups = "drop"
-          )
-        
-        ambiguous_canonical_genes <- canonical_by_gene |>
-          dplyr::filter(.data$.n_canonical_ids > 1L) |>
-          dplyr::pull(.data$.plot_gene_id)
-        
-        if (length(ambiguous_canonical_genes) > 0L) {
-          stop(
-            "More than one canonical transcript ID was found for: ",
-            paste(ambiguous_canonical_genes, collapse = ", ")
-          )
+          window_transcripts <- window_transcripts |>
+            dplyr::left_join(
+              flags,
+              by = c(".plot_gene_id", ".plot_transcript_id")
+            )
+        } else {
+          window_transcripts$.is_flagged <- FALSE
         }
         
-        genes_region <- genes_region |>
-          dplyr::left_join(
-            canonical_by_gene |>
-              dplyr::select(
-                ".plot_gene_id",
-                ".resolved_canonical_id_base"
-              ),
-            by = ".plot_gene_id"
-          )
-        
-        # Check once per gene, rather than checking every transcript row.
-        missing_canonical_genes <- genes_region |>
-          dplyr::filter(.data$n_transcripts > 1L) |>
-          dplyr::distinct(
-            .data$.plot_gene_id,
-            .data$.resolved_canonical_id_base
+        # 3. The longest transcript, over all its rows (not only the window)
+        window_ids <- unique(window_transcripts$.plot_transcript_id)
+        spans <- gene_features_data |>
+          dplyr::transmute(
+            .plot_transcript_id = as.character(.data[[transcript_id_col]]),
+            .start = as.numeric(.data[[gene_start_col]]),
+            .end = as.numeric(.data[[gene_end_col]])
           ) |>
           dplyr::filter(
-            is.na(.data$.resolved_canonical_id_base) |
-              !nzchar(.data$.resolved_canonical_id_base)
+            .data$.plot_transcript_id %in% .env$window_ids
           ) |>
-          dplyr::pull(.data$.plot_gene_id)
-        
-        if (length(missing_canonical_genes) > 0L) {
-          stop(
-            "The following genes have multiple transcripts but no ",
-            "usable canonical transcript ID: ",
-            paste(missing_canonical_genes, collapse = ", ")
-          )
-        }
-        
-        unmatched_canonical_genes <- genes_region |>
-          dplyr::filter(.data$n_transcripts > 1L) |>
-          dplyr::group_by(.data$.plot_gene_id) |>
+          dplyr::group_by(.data$.plot_transcript_id) |>
           dplyr::summarise(
-            canonical_found = any(
-              .data$.plot_transcript_id_base ==
-                .data$.resolved_canonical_id_base,
-              na.rm = TRUE
-            ),
+            .span = max(.data$.end) - min(.data$.start) + 1,
             .groups = "drop"
-          ) |>
-          dplyr::filter(!.data$canonical_found) |>
-          dplyr::pull(.data$.plot_gene_id)
-        
-        if (length(unmatched_canonical_genes) > 0L) {
-          stop(
-            "The canonical transcript ID did not match any transcript ",
-            "rows for: ",
-            paste(unmatched_canonical_genes, collapse = ", ")
           )
-        }
-        
-        # For genes with multiple transcripts, retain only the canonical
-        # transcript. A single-transcript gene is retained as-is.
-        genes_region <- genes_region |>
+
+        chosen <- window_transcripts |>
+          dplyr::left_join(spans, by = ".plot_transcript_id") |>
           dplyr::mutate(
-            .is_canonical = dplyr::if_else(
-              .data$n_transcripts == 1L,
-              TRUE,
-              .data$.plot_transcript_id_base ==
-                .data$.resolved_canonical_id_base,
-              missing = FALSE
-            )
+            .is_flagged = dplyr::coalesce(.data$.is_flagged, FALSE),
+            .span = dplyr::coalesce(.data$.span, 0)
           ) |>
-          dplyr::filter(.data$.is_canonical)
+          dplyr::arrange(
+            .data$.plot_gene_id,
+            dplyr::desc(.data$.is_named),
+            dplyr::desc(.data$.is_flagged),
+            dplyr::desc(.data$.span),
+            .data$.plot_transcript_id
+          ) |>
+          dplyr::distinct(.data$.plot_gene_id, .keep_all = TRUE)
+        
+        fallback_genes <- chosen$.plot_gene_id[!chosen$.is_named]
+        if (length(fallback_genes) > 0L) {
+          fallback_names <- unique(
+            multi_rows$.plot_gene_name[
+              multi_rows$.plot_gene_id %in% fallback_genes
+            ]
+          )
+          message(
+            "No canonical transcript in the window for ",
+            length(fallback_genes), " gene(s); drawing the ",
+            if (has_canonical_flag) "flagged or " else "",
+            "longest transcript instead: ",
+            paste(utils::head(fallback_names, 10L), collapse = ", "),
+            if (length(fallback_names) > 10L) ", ..." else ""
+          )
+        }
+        
+        keep_keys <- paste(chosen$.plot_gene_id, chosen$.plot_transcript_id)
+        genes_region <- genes_region |>
+          dplyr::filter(
+            .data$n_transcripts == 1L |
+              paste(.data$.plot_gene_id, .data$.plot_transcript_id) %in%
+                .env$keep_keys
+          )
       }
     }
     
@@ -1536,7 +1553,7 @@ plot_dmr_browser <- function(
         dplyr::slice_head(
           n = max_gene_transcripts
         ) |>
-        dplyr::pull(.data$.transcript_label) |>
+        dplyr::pull(".transcript_label") |>
         unique()
       
       genes_region <- genes_region |>
